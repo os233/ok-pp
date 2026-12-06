@@ -1,8 +1,10 @@
 """低级物理鼠标拦截钩子（WH_MOUSE_LL）。
 
-参考 ok-nte 的 MouseInputBlocker 设计：在后台借用物理光标点击或拖拽期间，
-临时阻断用户的物理鼠标输入，避免手部轻触导致点击偏移或误触前台窗口；
-同时完全放行脚本自身注入事件、已按住鼠标按键的抬起事件，且不干扰键盘急停热键。
+在后台借用物理光标点击、滚轮或拖拽期间：
+- 阻断用户的物理鼠标事件，避免点击偏移或误触前台窗口；
+- 放行脚本自身注入事件与拦截前已按下的按键抬起事件（防卡键），不影响键盘急停热键；
+- 带租约超时安全阀（Lease Timeout），极端阻塞下自动解除拦截；
+- 累计拦截期间的用户物理移动增量 ``(accum_dx, accum_dy)``，供还原光标时无感回放。
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 import threading
+import time
 
 import win32con
 
@@ -55,10 +58,11 @@ class _MSLLHOOKSTRUCT(ctypes.Structure):
 
 
 class MouseInputBlocker:
-    """临时阻断物理鼠标输入而不影响键盘。"""
+    """临时阻断物理鼠标输入而不影响键盘，支持租约超时自动放行与物理位移累积。"""
 
     START_TIMEOUT = 1.5
     STOP_TIMEOUT = 1.0
+    DEFAULT_LEASE_S = 2.0
 
     def __init__(self):
         self._lock = threading.RLock()
@@ -69,6 +73,12 @@ class MouseInputBlocker:
         self._error: Exception | None = None
         self._closed = False
         self._held_buttons: set[int] = set()
+        # 租约截止时间（monotonic）；0 表示未启用超时限制（仅用于直接单测回调场景）
+        self._lease_deadline: float = 0.0
+        # 借光标期间的系统光标锚点与用户物理移动增量累计
+        self._anchor_pt: tuple[int, int] | None = None
+        self._accum_dx: int = 0
+        self._accum_dy: int = 0
         self._user32 = ctypes.WinDLL("user32", use_last_error=True)
         self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         self._hook_proc_t = ctypes.WINFUNCTYPE(
@@ -98,6 +108,8 @@ class MouseInputBlocker:
         self._user32.CallNextHookEx.restype = ctypes.c_ssize_t
         self._user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
         self._user32.GetAsyncKeyState.restype = ctypes.c_short
+        self._user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+        self._user32.GetCursorPos.restype = wintypes.BOOL
         self._user32.PeekMessageW.argtypes = [
             ctypes.POINTER(wintypes.MSG),
             wintypes.HWND,
@@ -123,17 +135,21 @@ class MouseInputBlocker:
         self._kernel32.GetCurrentThreadId.argtypes = []
         self._kernel32.GetCurrentThreadId.restype = wintypes.DWORD
 
-    def start(self) -> bool:
-        """启动钩子线程；若系统环境不允许安装低级钩子则记录日志并返回 False，不阻塞主流程。"""
+    def start(self, *, lease_s: float = DEFAULT_LEASE_S) -> bool:
+        """启动钩子线程；若环境不允许安装低级钩子则降级返回 False。"""
         with self._lock:
             if self._closed:
                 return False
+            self._accum_dx = 0
+            self._accum_dy = 0
+            self._lease_deadline = time.monotonic() + max(0.1, float(lease_s))
             if self._thread is not None and self._thread.is_alive():
                 return True
             self._ready.clear()
             self._stop_event.clear()
             self._error = None
             self._thread_id = 0
+            self._anchor_pt = self._read_cursor_pt()
             self._thread = threading.Thread(target=self._worker, daemon=True, name="PPMouseBlock")
             self._thread.start()
             if not self._ready.wait(self.START_TIMEOUT):
@@ -146,6 +162,21 @@ class MouseInputBlocker:
                 logger.warning(f"安装物理鼠标保护钩子失败，降级为无锁借光标: {err}")
                 return False
             return True
+
+    def renew_lease(self, lease_s: float = DEFAULT_LEASE_S) -> None:
+        """在长拖拽或批量操作期间续期租约，防止安全阀提前放行。"""
+        self._lease_deadline = time.monotonic() + max(0.1, float(lease_s))
+
+    def set_expected_cursor(self, x: int, y: int) -> None:
+        """在脚本主动调用 SetCursorPos 前同步锚点，避免把借光标跳变计入用户位移。"""
+        self._anchor_pt = (int(x), int(y))
+
+    def consume_accum_delta(self) -> tuple[int, int]:
+        """读取并清零拦截期间累计的用户物理鼠标位移增量。"""
+        dx, dy = self._accum_dx, self._accum_dy
+        self._accum_dx = 0
+        self._accum_dy = 0
+        return dx, dy
 
     def stop(self) -> None:
         """立即释放鼠标拦截并结束消息循环线程。"""
@@ -165,11 +196,29 @@ class MouseInputBlocker:
             self._closed = True
             self.stop()
 
+    def _read_cursor_pt(self) -> tuple[int, int] | None:
+        pt = wintypes.POINT()
+        if self._user32.GetCursorPos(ctypes.byref(pt)):
+            return int(pt.x), int(pt.y)
+        return None
+
+    def _lease_expired(self) -> bool:
+        return self._lease_deadline > 0.0 and time.monotonic() > self._lease_deadline
+
     def _should_block(self, message: int, data: _MSLLHOOKSTRUCT) -> bool:
-        if self._stop_event.is_set() or (data.flags & _LLMHF_INJECTED):
+        if self._stop_event.is_set() or self._lease_expired():
+            return False
+        if data.flags & _LLMHF_INJECTED:
+            if message == win32con.WM_MOUSEMOVE:
+                self._anchor_pt = (int(data.pt.x), int(data.pt.y))
             return False
         if message not in _INTERCEPTED_MESSAGES:
             return False
+        if message == win32con.WM_MOUSEMOVE:
+            if self._anchor_pt is not None:
+                self._accum_dx += int(data.pt.x) - self._anchor_pt[0]
+                self._accum_dy += int(data.pt.y) - self._anchor_pt[1]
+            return True
         up_vk = _BUTTON_UP_VKS.get(message)
         if message == _WM_XBUTTONUP:
             up_vk = win32con.VK_XBUTTON1 if (data.mouseData >> 16) == 1 else win32con.VK_XBUTTON2

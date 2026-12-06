@@ -1,0 +1,76 @@
+# 1. ok-pp 系统架构设计
+
+本文档记录 `ok-pp` 的正式模块分层、运行入口职责、三模式后台契约与外部生态对接规范。内容随架构变更同步维护，不记录开发流水账。
+
+## 1.1 分层与目录职责
+
+```text
+ok-pp/
+├── AGENTS.md                        # AI Coding 强制约束与路由总纲
+├── main.py                          # 终端用户 Qt GUI 入口（关闭 MCP）
+├── main_debug.py                    # 开发者调试 GUI 入口（开启 debug 模式）
+├── start_mcp.py                     # 开发者 / AI Agent 专用 Headless MCP 入口
+├── .agents/skills/                  # 项目级与 ok-script 动态发现 Skills
+│   ├── ok-script-develop/           # 动态定位 .venv 内 ok-script 官方 Consumer Skills
+│   ├── ok-pp-task-dev/              # 任务、后台兼容、模板与实机验收 SOP
+│   └── ok-pp-framework-sync/        # 持续跟进上游 ok-script 版本升级 SOP
+├── src/
+│   ├── config.py                    # ok-script 全局声明式配置（窗口、ChildSession、OCR、模板、任务注册）
+│   ├── globals.py                   # 全局单例（游戏静态数据与运行期共享状态）
+│   ├── core/
+│   │   └── game_locator.py          # 游戏客户端、启动器与发行渠道（含 Google Play）动态发现
+│   ├── interaction/
+│   │   ├── window.py                # Per-Monitor DPI 坐标、窗口激活、用户活动礼让、工作区安全边界、底层 Win32 封装
+│   │   ├── mouse_blocker.py         # WH_MOUSE_LL 低级鼠标守卫（租约安全阀 + 物理位移累积回放）
+│   │   └── pp_interaction.py        # 非 ChildSession 下的 Unity 2022.3 后台交互实现
+│   └── tasks/
+│       ├── BasePPTask.py            # 所有业务任务统一基类（暂停感知 loop、三模式透明输入路由、游戏键位）
+│       ├── LauncherTask.py          # 前置启动器接管任务（Google Play 协议 / 官方启动器 OCR 后台启动与切回游戏）
+│       ├── DailyTask.py             # 一键日常编排任务
+│       └── AutoDialogTask.py        # 自动对话触发任务
+├── ok_templates/                    # 源 16:9 完整截图与源 COCO 标注（兼作回归测试夹具）
+├── assets/
+│   ├── templates/                   # Split 拆分导出的运行期模板 PNG（由 generate_templates 生成）
+│   └── coco_annotations.json        # 向后兼容的 COCO 元数据
+├── docs/                            # 正本技术文档
+└── tests/                           # 零真实副作用的 pytest 单元测试套件
+```
+
+## 1.2 依赖方向规则
+
+1. **自上而下单向依赖**：`入口脚本` → `src.config` → `src.tasks` → `src.core` / `src.interaction` → `ok-script`。
+2. **`src.core` 与 `src.interaction` 禁止反向导入 `src.tasks`**，确保基础组件可独立测试与复用。
+3. **业务任务不直接调用宿主 Win32 API**：所有窗口检查、点击、滚轮、拖拽、按键与 3D 相对视角操作必须经 `BasePPTask` 与当前 `executor.interaction` / `self.hwnd` 路由，保证在 ChildSession 宿主模式、ChildSession 内部模式与非 ChildSession 桌面模式下行为一致。
+
+## 1.3 启动入口分离原则
+
+遵循 `ok-script` 进程单实例与安全隔离约定，入口按受众严格拆分：
+
+| 入口 | 受众 | GUI | MCP Server | 说明 |
+| --- | --- | --- | --- | --- |
+| `main.py` | 终端用户 / PyAppify 打包 | 开启（Qt） | 默认关闭 | 供日常使用；可通过设置页显式开启 MCP，启动时自动替换同项目残留控制台实例 |
+| `main_debug.py` | 本地人工调试 | 开启（Qt） | 默认关闭 | 开启 `debug=True`，输出详细日志与调试信息 |
+| `start_mcp.py` | AI Coding Agent / 自动化开发 | 关闭（Headless） | 开启（loopback + Bearer Token） | 等价于 `python -m ok mcp --config src.config:config`，端口冲突时自动递增并写入 `logs/mcp/connections/` |
+| `python -m ok run_task <Task> --config src.config:config -e` | CLI 计划任务 / `ok-manager` 队列 | 关闭（Headless） | 关闭 | 无头运行指定一次性任务并在完成后退出 |
+
+## 1.4 模板资产双阶段流水线
+
+- **编辑阶段（Authoring）**：完整 16:9 原始游戏截图和 `coco_annotations.json` 保存在 `ok_templates/`，由 `ok.core.template_store.CocoTemplateStore` 管理。
+- **运行阶段（Runtime）**：通过 `ok.feature.FeatureSet.generate_templates` 拆分导出至 `assets/templates/<name>_<W>x<H>_<x>_<y>.png`，在 `src/config.py` 中配置 `template_matching.template_folder`。
+- **测试复用**：离线测试直接把 `ok_templates/` 中的完整截图传给 `TaskTestCase.set_image()` 或 `FeatureSet`，避免在 `tests/` 中复制多份大图。
+
+## 1.5 启动器接管与多渠道启动契约
+
+由于 Google Play Games on PC 分发渠道会对直起 `PetitPlanet.exe` 进行启动链校验并强制退出重拉启动器，`ok-pp` 采用前置任务接管机制：
+
+1. `src/config.py` 中 `windows["start_exe"] = False`，关闭 `StartController` 直起客户端，并将 `LauncherTask`（`enable_after_start = True`）注册在 `onetime_tasks` 首位；启动任意业务任务前都会自动先执行 `LauncherTask`。
+2. 全局配置 `launch_option`（「启动方式」）支持 **自动识别**、**Google Play 启动器**、**官方启动器**、**直接启动客户端** 四种模式。
+3. 在「自动识别」下，`src/core/game_locator.py` 仅做只读渠道检测（读取游戏目录 `config.ini` 与 `manifest.xml`，并校验系统 `googleplaygames://` 协议注册状态，绝不修改游戏文件），命中 Google Play 渠道即走 `googleplaygames://` 唤起 `HYP.exe` 启动器；启动器阶段使用独立 `PrintWindow` 后台抓帧 + `self.ocr(frame=...)` 与 CEF 渲染子窗口后台点击（全程不劫持 `DeviceManager`，杜绝启动器退出误报 `Game Exited`），待 `PetitPlanet.exe` 主窗口稳定后通过标准设备刷新绑定并同步 UI 连接状态。
+
+## 1.6 与 `ok-manager` 等外部调度器兼容契约
+
+`ok-pp` 原生兼容 `ok-manager` 的 `isOkScript: true` 调度规范：
+
+- 支持命令行 `-t <TaskClassName> -e` 无头队列运行（如 `DailyTask`，启动前自动执行 `LauncherTask`）。
+- 支持 `calculate_pc_exe_path` 与 `resolve_launch_target` 自动发现客户端、启动器与发行渠道，无需用户手工填写本机硬编码路径。
+- 当被 `ok-manager` 放入 Windows ChildSession 内部启动时，`ok-script` 的 `DeviceManager` 自动识别 `in_child_session`，禁用嵌套 ChildSession 并临时切换为 `WGC` + `PynputInteraction(keep_on_top=True)`，不覆盖用户在主桌面保存的 `configs/devices.json`。

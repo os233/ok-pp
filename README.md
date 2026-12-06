@@ -58,30 +58,38 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 不用 uv 的话，`py -3.12 -m venv .venv` 然后 `.venv\Scripts\python.exe -m pip install -r requirements.txt`，效果一样。
 
 > [!IMPORTANT]
-> 游戏如果以管理员身份运行，ok-pp 也要以管理员身份启动，否则点不进游戏窗口。
+> 游戏和启动器（`HYP.exe`）如果以管理员身份运行，ok-pp 也要以管理员身份启动，否则点不进窗口。Google Play Games on PC 渠道账号会被自动识别，并在全局「启动方式」下经由 `googleplaygames://` 协议与星布谷地启动器自动完成拉起与点击「开始游戏」。
 
 ## 目录结构
 
 ```text
 ok-pp/
-├── main.py                  # 程序入口
-├── main_debug.py            # 调试入口，日志更详细，会自动裁剪模板
+├── AGENTS.md                # AI Coding 强制约束与 Skills / 文档路由总纲
+├── main.py                  # 终端用户 Qt GUI 入口（关闭 MCP）
+├── main_debug.py            # 调试入口，日志更详细
+├── start_mcp.py             # 开发者 / AI Agent 专用 Headless MCP 入口
+├── .agents/skills/          # 项目级 Skills（含 ok-script 官方技能动态发现）
 ├── src/
-│   ├── config.py            # ok-script 配置：进程名、截图、交互层、OCR、任务列表
+│   ├── config.py            # ok-script 配置：进程名、ChildSession、截图、交互层、OCR、任务列表
 │   ├── globals.py           # 全局单例（食谱表、花朵配方以后放这）
+│   ├── core/
+│   │   └── game_locator.py  # 游戏客户端、启动器与发行渠道动态自动发现（零硬编码路径）
 │   ├── interaction/
-│   │   ├── pp_interaction.py# PPInteraction：Unity 后台借光标 UI 交互 + 前台扫描码键盘
-│   │   ├── mouse_blocker.py # WH_MOUSE_LL 低级鼠标钩子，借光标时防物理抖动
-│   │   └── window.py        # 窗口枚举、安全置前、Per-Monitor DPI 坐标与 SendInput 封装
+│   │   ├── pp_interaction.py# PPInteraction：非 ChildSession 后台无感 UI 交互 + 双通道键盘
+│   │   ├── mouse_blocker.py # WH_MOUSE_LL 低级鼠标守卫（租约保护 + 物理位移累积回放）
+│   │   └── window.py        # 窗口枚举、用户活动礼让、工作区安全边界、DPI 坐标与 SendInput 封装
 │   └── tasks/
-│       ├── BasePPTask.py    # 任务基类，读游戏按键
+│       ├── BasePPTask.py    # 统一任务基类（三模式后台路由、暂停感知 loop、游戏按键）
+│       ├── LauncherTask.py  # 自动识别 Google Play / 官方启动器并后台点击开始游戏
 │       ├── DailyTask.py     # 一键日常
 │       └── AutoDialogTask.py# 自动对话（触发任务）
+├── ok_templates/            # 原始 16:9 完整截图与源 COCO 标注
 ├── assets/
-│   └── coco_annotations.json# 模板标注（COCO 格式）
+│   ├── templates/           # Split 拆分导出的运行期模板 PNG
+│   └── coco_annotations.json# 向后兼容的 COCO 元数据
+├── docs/                    # 架构设计、完全后台与 ChildSession、AI 自动化文档
 ├── icons/icon.png
-├── docs/banner.jpg          # README 横幅
-├── tests/                   # pytest
+├── tests/                   # pytest 单元测试
 ├── requirements.in          # 直接依赖
 ├── requirements.txt         # 锁定版本
 ├── pyappify.yml             # PyAppify 打包配置
@@ -93,11 +101,15 @@ ok-pp/
 ## 开发
 
 ```powershell
-.venv\Scripts\python.exe main_debug.py     # 调试模式启动
-.venv\Scripts\python.exe -m pytest         # 跑测试
+.venv\Scripts\python.exe main_debug.py     # 调试模式 GUI 启动
+.venv\Scripts\python.exe start_mcp.py      # 开发者 / AI Agent Headless MCP 服务
+.venv\Scripts\python.exe -m pytest         # 运行单元测试
+.venv\Scripts\python.exe -m ruff check src tests  # 静态代码检查
 ```
 
-加新任务：在 `src/tasks/` 写一个继承 `BasePPTask` 的类，再到 `src/config.py` 的 `onetime_tasks` 或 `trigger_tasks` 里登记。模板按 1920×1080 截图标注，写进 `assets/coco_annotations.json`。调界面时可以接 ok-script 的 MCP，见它的 [文档](https://github.com/ok-oldking/ok-script#connect-through-mcp)。
+- **完全后台运行**：支持 Windows `ChildSession` 隔离后台（含 `ok-manager` 子会话内调度），以及非 `ChildSession` 普通桌面的 `WGC` + `PPInteraction` 无感后台，详见 [完全后台运行与 ChildSession 架构指南](docs/background-and-child-session.md)。
+- **AI 协作与开发规范**：见 [AGENTS.md](AGENTS.md)、[系统架构设计](docs/architecture.md) 与 [AI 自动化与开发闭环指南](docs/ai-automation.md)。
+- **新增任务**：在 `src/tasks/` 继承 `BasePPTask`，到 `src/config.py` 登记；模板采用 `ok_templates/` + `assets/templates/` Split 管线。
 
 ## 用到什么
 
