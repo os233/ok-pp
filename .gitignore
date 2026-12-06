@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ok-script generated data
+configs/
+logs/
+screenshots/
+user_data/
+ok_tasks/
+ok_import/
+cache/
+downloads/
+site/
+
+# Local / editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Secrets and local-only files
+my_key.txt
+tmp*/
+tmp_*.py

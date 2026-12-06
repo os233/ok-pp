@@ -1,0 +1,132 @@
+<div align="center">
+
+<img src="docs/banner.jpg" alt="ok-pp：《星布谷地》（Petit Planet）自动化脚本" width="100%">
+
+**简体中文** · [English](README_en.md)
+
+<img src="https://img.shields.io/badge/状态-骨架-F5C842?style=flat-square&labelColor=5B8BA8" alt="状态：骨架">
+<img src="https://img.shields.io/badge/平台-Windows-BFDDEB?style=flat-square&labelColor=5B8BA8" alt="平台：Windows">
+<img src="https://img.shields.io/badge/Python-3.12-F6E7B0?style=flat-square&labelColor=5B8BA8" alt="Python 3.12">
+<img src="https://img.shields.io/badge/框架-ok--script-E8A0A8?style=flat-square&labelColor=5B8BA8" alt="框架：ok-script">
+<img src="https://img.shields.io/badge/区服-国际服-A8D5BA?style=flat-square&labelColor=5B8BA8" alt="区服：国际服">
+
+</div>
+
+> [!NOTE]
+> 骨架刚搭好：ok-script 能启动，任务列表里有「一键日常」和「自动对话」，但游戏界面的模板还没采集，日常每一步目前都会记作跳过。
+
+## 这是什么
+
+截图识别加模拟键鼠，替你做《星布谷地》里每天重复的那部分：清飞件箱、点签到、领络米足迹，然后蹲在岸边钓鱼。不读内存，不改游戏文件，不注入进程。
+
+国际版 Petit Planet 用 HoYoverse 通行证，分 America、Asia、Europe、TW/HK/MO 四服。我玩亚服，模板先按亚服的简体中文界面做，其他服界面一样也能用。国服「露卡之心」是另一套客户端，这里不管。
+
+## 功能
+
+| 分类 | 内容 | 进度 |
+| --- | --- | --- |
+| 日常 | 飞件箱、活动签到、络米足迹、万象收藏、星空街市交游、兑换码 | 任务框架已有，等模板 |
+| 常驻辅助 | 自动对话 | 已写，未校准，默认关 |
+| 常驻辅助 | 拾取、提竿、进食、跳跃、赶海、捕虫、做菜 | 计划中 |
+| 钓鱼 | 海岸巡逻、街市桥区、定点钓鱼 | 计划中 |
+| 寻路 | 信标导航、去星空街市或友邻身边 | 计划中 |
+| 工作台 | 农作物堆肥、花朵杂交、料理食谱（离线查询） | 计划中 |
+| 其他 | 游戏启停、定时任务、快捷键 | ok-script 自带 |
+
+功能范围照着 [MaaPetit](https://github.com/architect9331/MaaPetit) 列的，实现换成 ok-script。
+
+## 设计目标
+
+- **能看就不猜** —— 只认屏幕上看得到的东西，认不出就停下来报错，不瞎点。
+- **能后台就后台** —— 游戏和 ok-script 允许的话，任务跑着不抢你的鼠标。
+- **能中文就中文** —— 模板、OCR、任务名、配置项都先做简体中文，英文以后补。
+- **能点就不敲** —— 用 ok-script 自带的 Qt 界面勾任务，不用开命令行。
+
+## 快速开始
+
+> [!TIP]
+> 游戏开窗口模式，1920×1080（或其他 16:9 分辨率），语言选简体中文。
+
+```powershell
+git clone https://github.com/os233/ok-pp.git
+cd ok-pp
+uv venv --python 3.12 .venv
+uv pip install --python .venv\Scripts\python.exe -r requirements.txt
+.venv\Scripts\python.exe main.py
+```
+
+不用 uv 的话，`py -3.12 -m venv .venv` 然后 `.venv\Scripts\python.exe -m pip install -r requirements.txt`，效果一样。
+
+> [!IMPORTANT]
+> 游戏如果以管理员身份运行，ok-pp 也要以管理员身份启动，否则点不进游戏窗口。
+
+## 目录结构
+
+```text
+ok-pp/
+├── main.py                  # 程序入口
+├── main_debug.py            # 调试入口，日志更详细，会自动裁剪模板
+├── src/
+│   ├── config.py            # ok-script 配置：进程名、截图、OCR、任务列表
+│   ├── globals.py           # 全局单例（食谱表、花朵配方以后放这）
+│   └── tasks/
+│       ├── BasePPTask.py    # 任务基类，读游戏按键
+│       ├── DailyTask.py     # 一键日常
+│       └── AutoDialogTask.py# 自动对话（触发任务）
+├── assets/
+│   └── coco_annotations.json# 模板标注（COCO 格式）
+├── icons/icon.png
+├── docs/banner.jpg          # README 横幅
+├── tests/                   # pytest
+├── requirements.in          # 直接依赖
+├── requirements.txt         # 锁定版本
+├── pyappify.yml             # PyAppify 打包配置
+└── pyproject.toml
+```
+
+`configs/`、`logs/`、`screenshots/` 是运行时生成的，已经在 `.gitignore` 里。
+
+## 开发
+
+```powershell
+.venv\Scripts\python.exe main_debug.py     # 调试模式启动
+.venv\Scripts\python.exe -m pytest         # 跑测试
+```
+
+加新任务：在 `src/tasks/` 写一个继承 `BasePPTask` 的类，再到 `src/config.py` 的 `onetime_tasks` 或 `trigger_tasks` 里登记。模板按 1920×1080 截图标注，写进 `assets/coco_annotations.json`。调界面时可以接 ok-script 的 MCP，见它的 [文档](https://github.com/ok-oldking/ok-script#connect-through-mcp)。
+
+## 用到什么
+
+- [ok-script](https://github.com/ok-oldking/ok-script) —— 框架本体，截图、识别、输入、任务调度、界面都靠它。
+- [OnnxOCR](https://github.com/ok-oldking/OnnxOCR) —— 中文 OCR，走 OpenVINO。
+- [PyQt-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets) —— 界面组件。
+- [PyAppify](https://github.com/ok-oldking/pyappify) —— 打包成 exe、自动更新。
+- [AutoSplit](https://github.com/Toufool/AutoSplit) —— 模板切图的思路。
+
+## 参考项目
+
+- [MaaPetit](https://github.com/architect9331/MaaPetit) —— 同一个游戏的 MaaFramework 助手，功能范围和游戏术语照它来。
+- [ok-ap](https://github.com/longer-sausage/ok-ap) —— 《蓝色星原：旅谣》，工程结构和任务组织。
+- [ok-nte](https://github.com/BnanZ0/ok-nte) —— 《异环》，配置、多语言和文档。
+- [ok-use](https://github.com/ok-oldking/ok-use) —— Windows 桌面自动化，调界面和验收时用。
+
+## 免责声明
+
+> [!CAUTION]
+> 开源免费，仅供学习交流，禁止商用。程序只通过画面和键鼠与游戏交互，但任何第三方自动化工具都有被封号的可能，后果自负。
+
+> [!WARNING]
+> 《星布谷地》、Petit Planet 是 HoYoverse 的商标。本项目是个人作品，和 HoYoverse 没有任何关系。
+
+## 许可证
+
+还没定，第一个能用的版本发布前补上。在那之前保留所有权利；第三方依赖按各自的许可证。
+
+---
+
+<div align="center">
+
+先把日常和钓鱼跑通，再谈别的。<br>
+<sub>日常和钓鱼跑通之前，别的都往后排。有截图或想要的功能，直接开 issue。</sub>
+
+</div>
