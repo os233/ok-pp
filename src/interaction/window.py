@@ -1,16 +1,20 @@
-"""Windows 游戏窗口查找、前台激活、DPI 感知坐标与底层消息工具。"""
+"""Windows 游戏窗口查找、前台激活、DPI 感知坐标、用户活动礼让与底层消息工具。"""
 
 from __future__ import annotations
 
 from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
+import os
 import time
+from typing import Callable
 
+import numpy as np
 import psutil
 import win32api
 import win32con
 import win32gui
+import win32ui
 
 from ok.util.logger import Logger
 
@@ -27,6 +31,18 @@ _KEYEVENTF_SCANCODE = 0x0008
 _MOUSEEVENTF_MOVE = 0x0001
 _INPUT_MOUSE = 0
 _INPUT_KEYBOARD = 1
+_MONITOR_DEFAULTTONEAREST = 2
+_SM_XVIRTUALSCREEN = 76
+_SM_YVIRTUALSCREEN = 77
+_SM_CXVIRTUALSCREEN = 78
+_SM_CYVIRTUALSCREEN = 79
+_PW_CLIENTONLY = 0x00000001
+_PW_RENDERFULLCONTENT = 0x00000002
+
+_MOUSE_VKS = (0x01, 0x02, 0x04, 0x05, 0x06)  # L, R, M, X1, X2
+_MODIFIER_VKS = (0x10, 0x11, 0x12, 0x5B, 0x5C)  # Shift, Ctrl, Alt, LWin, RWin
+_USER_IDLE_THRESHOLD_MS = 150
+_STILL_SAMPLES_REQUIRED = 3
 
 # Windows MapVirtualKeyW(MAPVK_VK_TO_VSC_EX) 对方向键/导航键不返回 0xE0 前缀，
 # 必须显式标为扩展键，否则 SendInput 会把它们发成数字小键盘键
@@ -90,10 +106,28 @@ class _INPUT(ctypes.Structure):
     ]
 
 
+class _LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.UINT),
+        ("dwTime", wintypes.DWORD),
+    ]
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
 def _configure_win32_apis() -> None:
     """显式声明 ctypes 参数与返回类型，避免 64 位句柄/指针截断。"""
     _kernel32.GetCurrentThreadId.argtypes = []
     _kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+    _kernel32.GetTickCount.argtypes = []
+    _kernel32.GetTickCount.restype = wintypes.DWORD
 
     _user32.IsWindow.argtypes = [wintypes.HWND]
     _user32.IsWindow.restype = wintypes.BOOL
@@ -121,6 +155,10 @@ def _configure_win32_apis() -> None:
     _user32.GetClientRect.restype = wintypes.BOOL
     _user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
     _user32.ClientToScreen.restype = wintypes.BOOL
+    _user32.ScreenToClient.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+    _user32.ScreenToClient.restype = wintypes.BOOL
+    _user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+    _user32.PrintWindow.restype = wintypes.BOOL
     _user32.GetClipCursor.argtypes = [ctypes.POINTER(wintypes.RECT)]
     _user32.GetClipCursor.restype = wintypes.BOOL
     _user32.ClipCursor.argtypes = [ctypes.POINTER(wintypes.RECT)]
@@ -129,6 +167,16 @@ def _configure_win32_apis() -> None:
     _user32.GetCursorPos.restype = wintypes.BOOL
     _user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
     _user32.SetCursorPos.restype = wintypes.BOOL
+    _user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+    _user32.GetAsyncKeyState.restype = ctypes.c_short
+    _user32.GetLastInputInfo.argtypes = [ctypes.POINTER(_LASTINPUTINFO)]
+    _user32.GetLastInputInfo.restype = wintypes.BOOL
+    _user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+    _user32.GetSystemMetrics.restype = ctypes.c_int
+    _user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+    _user32.MonitorFromWindow.restype = wintypes.HMONITOR
+    _user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO)]
+    _user32.GetMonitorInfoW.restype = wintypes.BOOL
     _user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
     _user32.MapVirtualKeyW.restype = wintypes.UINT
     _user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
@@ -197,6 +245,21 @@ def set_cursor_pos(x: int, y: int) -> bool:
         return bool(_user32.SetCursorPos(int(x), int(y)))
 
 
+def clamp_to_virtual_screen(x: int, y: int) -> tuple[int, int]:
+    """将屏幕物理坐标钳位到多显示器虚拟桌面范围内，防止位移回放越界。"""
+    with per_monitor_dpi():
+        vx = int(_user32.GetSystemMetrics(_SM_XVIRTUALSCREEN))
+        vy = int(_user32.GetSystemMetrics(_SM_YVIRTUALSCREEN))
+        vw = int(_user32.GetSystemMetrics(_SM_CXVIRTUALSCREEN))
+        vh = int(_user32.GetSystemMetrics(_SM_CYVIRTUALSCREEN))
+    if vw <= 0 or vh <= 0:
+        return int(x), int(y)
+    return (
+        max(vx, min(vx + vw - 1, int(x))),
+        max(vy, min(vy + vh - 1, int(y))),
+    )
+
+
 def client_to_screen(hwnd: int, x: int, y: int) -> tuple[int, int]:
     """将窗口客户区物理像素坐标转换为屏幕物理像素坐标。"""
     with per_monitor_dpi():
@@ -204,6 +267,208 @@ def client_to_screen(hwnd: int, x: int, y: int) -> tuple[int, int]:
         if _user32.ClientToScreen(hwnd, ctypes.byref(pt)):
             return int(pt.x), int(pt.y)
     return win32gui.ClientToScreen(hwnd, (int(x), int(y)))
+
+
+def screen_to_client(hwnd: int, x: int, y: int) -> tuple[int, int]:
+    """将屏幕物理像素坐标转换为窗口客户区物理像素坐标。"""
+    with per_monitor_dpi():
+        pt = wintypes.POINT(int(x), int(y))
+        if _user32.ScreenToClient(hwnd, ctypes.byref(pt)):
+            return int(pt.x), int(pt.y)
+    return win32gui.ScreenToClient(hwnd, (int(x), int(y)))
+
+
+def get_clickable_screen_bounds(
+    hwnd: int,
+    *,
+    margin_px: int = 2,
+    check_work_area: bool = True,
+) -> tuple[int, int, int, int] | None:
+    """计算目标窗口客户区在物理屏幕中的安全可点击范围（默认避开任务栏与屏外边缘）。"""
+    if not is_valid_window(hwnd):
+        return None
+    with per_monitor_dpi():
+        rc = wintypes.RECT()
+        if not _user32.GetClientRect(hwnd, ctypes.byref(rc)):
+            return None
+        cw, ch = int(rc.right - rc.left), int(rc.bottom - rc.top)
+        if cw <= 0 or ch <= 0:
+            return None
+        origin = wintypes.POINT(0, 0)
+        if not _user32.ClientToScreen(hwnd, ctypes.byref(origin)):
+            return None
+        c_left, c_top = int(origin.x), int(origin.y)
+        c_right, c_bottom = c_left + cw, c_top + ch
+
+        hmon = _user32.MonitorFromWindow(hwnd, _MONITOR_DEFAULTTONEAREST)
+        if not hmon:
+            return None
+        mi = _MONITORINFO()
+        mi.cbSize = ctypes.sizeof(_MONITORINFO)
+        if not _user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+            return None
+
+        mon, work = mi.rcMonitor, mi.rcWork
+        left = max(c_left, int(mon.left))
+        top = max(c_top, int(mon.top))
+        right = min(c_right, int(mon.right))
+        bottom = min(c_bottom, int(mon.bottom))
+        if left >= right or top >= bottom:
+            return None
+        if not check_work_area:
+            return left, top, right, bottom
+
+        # 前台全屏窗口本身覆盖任务栏，无需按工作区裁剪
+        is_fullscreen_fg = (
+            c_left <= int(mon.left)
+            and c_top <= int(mon.top)
+            and c_right >= int(mon.right)
+            and c_bottom >= int(mon.bottom)
+            and int(_user32.GetForegroundWindow() or 0) == int(hwnd)
+        )
+        if is_fullscreen_fg:
+            return left, top, right, bottom
+
+        pad = max(0, int(margin_px))
+        s_left = int(work.left) + pad if work.left > mon.left else int(work.left)
+        s_top = int(work.top) + pad if work.top > mon.top else int(work.top)
+        s_right = int(work.right) - pad if work.right < mon.right else int(work.right)
+        s_bottom = int(work.bottom) - pad if work.bottom < mon.bottom else int(work.bottom)
+        left = max(left, s_left)
+        top = max(top, s_top)
+        right = min(right, s_right)
+        bottom = min(bottom, s_bottom)
+        if left >= right or top >= bottom:
+            return None
+        return left, top, right, bottom
+
+
+def is_screen_point_clickable(
+    hwnd: int,
+    screen_x: int,
+    screen_y: int,
+    *,
+    margin_px: int = 2,
+    check_work_area: bool = True,
+) -> bool:
+    """检查给定物理屏幕坐标是否落在目标窗口的安全可点击区域内。"""
+    bounds = get_clickable_screen_bounds(hwnd, margin_px=margin_px, check_work_area=check_work_area)
+    if bounds is None:
+        return False
+    left, top, right, bottom = bounds
+    return left <= int(screen_x) < right and top <= int(screen_y) < bottom
+
+
+def any_mouse_button_down() -> bool:
+    """检测用户当前是否正按住任意物理鼠标键。"""
+    return any((_user32.GetAsyncKeyState(vk) & 0x8000) != 0 for vk in _MOUSE_VKS)
+
+
+def any_modifier_down() -> bool:
+    """检测用户当前是否正按住 Shift/Ctrl/Alt/Win 修饰键。"""
+    return any((_user32.GetAsyncKeyState(vk) & 0x8000) != 0 for vk in _MODIFIER_VKS)
+
+
+def get_last_input_age_ms() -> int | None:
+    """获取距离上一次系统键盘或鼠标输入的毫秒数。"""
+    info = _LASTINPUTINFO()
+    info.cbSize = ctypes.sizeof(_LASTINPUTINFO)
+    if not _user32.GetLastInputInfo(ctypes.byref(info)):
+        return None
+    now_tick = int(_kernel32.GetTickCount())
+    return (now_tick - int(info.dwTime)) & 0xFFFFFFFF
+
+
+def _is_self_process_foreground() -> bool:
+    fg = int(_user32.GetForegroundWindow() or 0)
+    if not fg:
+        return False
+    pid = wintypes.DWORD(0)
+    _user32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
+    return int(pid.value) in (os.getpid(), os.getppid())
+
+
+def yield_for_user_mouse(
+    *,
+    move_budget_s: float = 0.30,
+    button_budget_s: float = 1.20,
+    stopped: Callable[[], bool] | None = None,
+) -> bool:
+    """借光标前礼让用户鼠标活动：若用户正按住按键或快速滑动光标则短暂等待停手。"""
+    button_deadline = time.monotonic() + max(0.0, float(button_budget_s))
+    move_deadline = time.monotonic() + max(0.0, float(move_budget_s))
+
+    saw_button = False
+    while any_mouse_button_down():
+        saw_button = True
+        if stopped and stopped():
+            return False
+        if time.monotonic() >= button_deadline:
+            return True
+        time.sleep(0.015)
+
+    if saw_button:
+        time.sleep(0.035)
+        if stopped and stopped():
+            return False
+
+    age_ms = get_last_input_age_ms()
+    if age_ms is not None and age_ms >= _USER_IDLE_THRESHOLD_MS:
+        return True
+
+    prev = get_cursor_pos()
+    saw_motion = False
+    still_samples = 0
+    while time.monotonic() < move_deadline:
+        if stopped and stopped():
+            return False
+        time.sleep(0.02)
+        if any_mouse_button_down():
+            while any_mouse_button_down() and time.monotonic() < button_deadline:
+                if stopped and stopped():
+                    return False
+                time.sleep(0.015)
+            return not (stopped and stopped())
+        cur = get_cursor_pos()
+        if cur == prev:
+            if not saw_motion:
+                return True
+            still_samples += 1
+            if still_samples >= _STILL_SAMPLES_REQUIRED:
+                return True
+        else:
+            saw_motion = True
+            still_samples = 0
+            prev = cur
+    return not (stopped and stopped())
+
+
+def yield_for_user_idle(
+    *,
+    hwnd: int = 0,
+    self_idle_ms: int = 350,
+    other_idle_ms: int = 900,
+    max_wait_s: float = 4.0,
+    stopped: Callable[[], bool] | None = None,
+) -> bool:
+    """短暂焦脉冲发键前等待用户自然输入间隙，避免打断打字或输入法选词。"""
+    deadline = time.monotonic() + max(0.0, float(max_wait_s))
+    release_deadline = deadline + 1.5
+    while True:
+        if stopped and stopped():
+            return False
+        if hwnd and is_foreground(hwnd):
+            return True
+        now = time.monotonic()
+        busy = any_mouse_button_down() or any_modifier_down()
+        if not busy:
+            threshold_ms = self_idle_ms if _is_self_process_foreground() else other_idle_ms
+            age_ms = get_last_input_age_ms()
+            if age_ms is None or age_ms >= threshold_ms or now >= deadline:
+                return True
+        elif now >= release_deadline:
+            return True
+        time.sleep(0.04)
 
 
 def make_lparam(x: int, y: int) -> int:
@@ -440,3 +705,153 @@ def find_game_hwnd(
 
     _user32.EnumWindows(enum_proc_t(_collect), 0)
     return max(candidates)[-1] if candidates else 0
+
+
+def find_render_child_hwnd(
+    top_hwnd: int,
+    class_names: tuple[str, ...] = ("Chrome_RenderWidgetHostHWND",),
+) -> int:
+    """在顶层窗口下查找可见的内嵌渲染子窗口（如 Qt+CEF 启动器的 Chromium 渲染控件）。"""
+    if not is_valid_window(top_hwnd):
+        return 0
+    target_classes = {str(name) for name in class_names if name}
+    if not target_classes:
+        return 0
+
+    candidates: list[tuple[int, int]] = []
+    enum_proc_t = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def _collect(hwnd: int, _lparam: int) -> bool:
+        try:
+            if not _user32.IsWindowVisible(hwnd):
+                return True
+            buf = ctypes.create_unicode_buffer(256)
+            _user32.GetClassNameW(hwnd, buf, 256)
+            if buf.value not in target_classes:
+                return True
+            rc = wintypes.RECT()
+            _user32.GetWindowRect(hwnd, ctypes.byref(rc))
+            area = max(0, rc.right - rc.left) * max(0, rc.bottom - rc.top)
+            candidates.append((area, int(hwnd)))
+        except Exception:
+            pass
+        return True
+
+    _user32.EnumChildWindows(int(top_hwnd), enum_proc_t(_collect), 0)
+    return max(candidates)[-1] if candidates else 0
+
+
+def click_child_window_bg(
+    top_hwnd: int,
+    child_hwnd: int,
+    client_x: int,
+    client_y: int,
+    *,
+    down_time: float = 0.05,
+) -> bool:
+    """向内嵌渲染子窗口（如 CEF）投递零抢焦、零移动光标的纯后台左键点击。"""
+    if not is_valid_window(top_hwnd) or not is_valid_window(child_hwnd):
+        return False
+    sx, sy = client_to_screen(int(top_hwnd), int(client_x), int(client_y))
+    cx, cy = screen_to_client(int(child_hwnd), sx, sy)
+    lp = make_lparam(cx, cy)
+    if not post_window_message(int(child_hwnd), win32con.WM_MOUSEMOVE, 0, lp):
+        return False
+    time.sleep(0.04)
+    if not post_window_message(int(child_hwnd), win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, lp):
+        return False
+    try:
+        time.sleep(max(0.02, float(down_time)))
+    finally:
+        post_window_message(int(child_hwnd), win32con.WM_LBUTTONUP, 0, lp)
+    return True
+
+
+def click_window_bg(
+    top_hwnd: int,
+    client_x: int,
+    client_y: int,
+    *,
+    down_time: float = 0.05,
+) -> bool:
+    """向目标窗口发送纯后台左键点击：若存在内嵌 CEF 渲染子窗口则自动路由至子窗口。"""
+    if not is_valid_window(top_hwnd):
+        return False
+    child_hwnd = find_render_child_hwnd(int(top_hwnd))
+    if child_hwnd:
+        return click_child_window_bg(int(top_hwnd), child_hwnd, int(client_x), int(client_y), down_time=down_time)
+
+    lp = make_lparam(int(client_x), int(client_y))
+    if not post_window_message(int(top_hwnd), win32con.WM_MOUSEMOVE, 0, lp):
+        return False
+    time.sleep(0.04)
+    if not post_window_message(int(top_hwnd), win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, lp):
+        return False
+    try:
+        time.sleep(max(0.02, float(down_time)))
+    finally:
+        post_window_message(int(top_hwnd), win32con.WM_LBUTTONUP, 0, lp)
+    return True
+
+
+def capture_window_client_bgr(hwnd: int) -> np.ndarray | None:
+    """使用 ``PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)`` 独立后台抓取窗口客户区 BGR 帧。
+
+    专用于启动器等临时过渡窗口的 OCR，不触碰 ``DeviceManager`` 与 ``HwndWindow`` 监控，
+    避免启动器退出时触发 ``Game Exited`` 误报通知。
+    """
+    if not is_valid_window(hwnd) or _user32.IsIconic(int(hwnd)):
+        return None
+    with per_monitor_dpi():
+        rc = wintypes.RECT()
+        if not _user32.GetClientRect(int(hwnd), ctypes.byref(rc)):
+            return None
+        width, height = int(rc.right - rc.left), int(rc.bottom - rc.top)
+        if width <= 0 or height <= 0:
+            return None
+
+        hwnd_dc = 0
+        mfc_dc = None
+        save_dc = None
+        bitmap = None
+        try:
+            hwnd_dc = win32gui.GetDC(int(hwnd))
+            if not hwnd_dc:
+                return None
+            mfc_dc = win32ui.CreateDCFromHandle(hwnd_dc)
+            save_dc = mfc_dc.CreateCompatibleDC()
+            bitmap = win32ui.CreateBitmap()
+            bitmap.CreateCompatibleBitmap(mfc_dc, width, height)
+            save_dc.SelectObject(bitmap)
+
+            ok = bool(_user32.PrintWindow(int(hwnd), save_dc.GetSafeHdc(), _PW_CLIENTONLY | _PW_RENDERFULLCONTENT))
+            if not ok:
+                return None
+
+            raw = bitmap.GetBitmapBits(True)
+            img = np.frombuffer(raw, dtype=np.uint8).reshape((height, width, 4))
+            return np.ascontiguousarray(img[:, :, :3])
+        except Exception as exc:
+            logger.debug(f"capture_window_client_bgr 失败: hwnd={hwnd}, err={exc}")
+            return None
+        finally:
+            if bitmap is not None:
+                try:
+                    win32gui.DeleteObject(bitmap.GetHandle())
+                except Exception:
+                    pass
+            if save_dc is not None:
+                try:
+                    save_dc.DeleteDC()
+                except Exception:
+                    pass
+            if mfc_dc is not None:
+                try:
+                    mfc_dc.DeleteDC()
+                except Exception:
+                    pass
+            if hwnd_dc:
+                try:
+                    win32gui.ReleaseDC(int(hwnd), hwnd_dc)
+                except Exception:
+                    pass

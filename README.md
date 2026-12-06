@@ -13,7 +13,7 @@
 </div>
 
 > [!NOTE]
-> 骨架刚搭好：ok-script 能启动，任务列表里有「一键日常」和「自动对话」，但游戏界面的模板还没采集，日常每一步目前都会记作跳过。
+> 骨架刚搭好：ok-script 能启动，任务列表里有「启动游戏」「一键日常」和「自动对话」，但游戏界面的模板还没采集，日常每一步目前都会记作跳过。
 
 ## 这是什么
 
@@ -26,12 +26,13 @@
 | 分类 | 内容 | 进度 |
 | --- | --- | --- |
 | 日常 | 飞件箱、活动签到、络米足迹、万象收藏、星空街市交游、兑换码 | 任务框架已有，等模板 |
+| 启动 | 启动游戏：自动识别 Google Play / 官方启动器渠道并拉起客户端 | 已写，未完整实机验证 |
 | 常驻辅助 | 自动对话 | 已写，未校准，默认关 |
 | 常驻辅助 | 拾取、提竿、进食、跳跃、赶海、捕虫、做菜 | 计划中 |
 | 钓鱼 | 海岸巡逻、街市桥区、定点钓鱼 | 计划中 |
 | 寻路 | 信标导航、去星空街市或友邻身边 | 计划中 |
 | 工作台 | 农作物堆肥、花朵杂交、料理食谱（离线查询） | 计划中 |
-| 其他 | 游戏启停、定时任务、快捷键 | ok-script 自带 |
+| 其他 | 定时任务、快捷键 | ok-script 自带 |
 
 功能范围照着 [MaaPetit](https://github.com/architect9331/MaaPetit) 列的，实现换成 ok-script。
 
@@ -41,6 +42,16 @@
 - **能后台就后台** —— 游戏和 ok-script 允许的话，任务跑着不抢你的鼠标。
 - **能中文就中文** —— 模板、OCR、任务名、配置项都先做简体中文，英文以后补。
 - **能点就不敲** —— 用 ok-script 自带的 Qt 界面勾任务，不用开命令行。
+
+## 外观
+
+ok-script 目前没有项目级的主题或配色配置，界面外观由用户在 GUI 里自己调：
+
+- **明暗主题**：「设置」里可选浅色、深色或跟随系统。
+- **强调色**：跟随 Windows「个性化 → 颜色 → 强调色」。想贴近横幅的雾蓝，可以在系统里把强调色设成 `#5B8BA8` 一类的颜色；浅色主题下 ok-script 会自动加深强调色，保证按钮文字可读。
+- **窗口背景**：只有 Windows 11 的「设置」里会出现背景材质选项（云母 / 亚克力 / 无），Windows 10 固定为纯色。
+
+项目不会为了换肤去改 ok-script 的界面代码。
 
 ## 快速开始
 
@@ -58,30 +69,38 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 不用 uv 的话，`py -3.12 -m venv .venv` 然后 `.venv\Scripts\python.exe -m pip install -r requirements.txt`，效果一样。
 
 > [!IMPORTANT]
-> 游戏如果以管理员身份运行，ok-pp 也要以管理员身份启动，否则点不进游戏窗口。
+> 游戏和启动器（`HYP.exe`）如果以管理员身份运行，ok-pp 也要以管理员身份启动，否则点不进窗口。Google Play Games on PC 渠道账号会被自动识别，并在全局「启动方式」下经由 `googleplaygames://` 协议与星布谷地启动器自动完成拉起与点击「开始游戏」。
 
 ## 目录结构
 
 ```text
 ok-pp/
-├── main.py                  # 程序入口
-├── main_debug.py            # 调试入口，日志更详细，会自动裁剪模板
+├── AGENTS.md                # AI Coding 强制约束与 Skills / 文档路由总纲
+├── main.py                  # 终端用户 Qt GUI 入口（关闭 MCP）
+├── main_debug.py            # 调试入口，日志更详细
+├── start_mcp.py             # 开发者 / AI Agent 专用 Headless MCP 入口
+├── .agents/skills/          # 项目级 Skills（含 ok-script 官方技能动态发现）
 ├── src/
-│   ├── config.py            # ok-script 配置：进程名、截图、交互层、OCR、任务列表
+│   ├── config.py            # ok-script 配置：进程名、ChildSession、截图、交互层、OCR、任务列表
 │   ├── globals.py           # 全局单例（食谱表、花朵配方以后放这）
+│   ├── core/
+│   │   └── game_locator.py  # 游戏客户端、启动器与发行渠道动态自动发现（零硬编码路径）
 │   ├── interaction/
-│   │   ├── pp_interaction.py# PPInteraction：Unity 后台借光标 UI 交互 + 前台扫描码键盘
-│   │   ├── mouse_blocker.py # WH_MOUSE_LL 低级鼠标钩子，借光标时防物理抖动
-│   │   └── window.py        # 窗口枚举、安全置前、Per-Monitor DPI 坐标与 SendInput 封装
+│   │   ├── pp_interaction.py# PPInteraction：非 ChildSession 后台无感 UI 交互 + 双通道键盘
+│   │   ├── mouse_blocker.py # WH_MOUSE_LL 低级鼠标守卫（租约保护 + 物理位移累积回放）
+│   │   └── window.py        # 窗口枚举、用户活动礼让、工作区安全边界、DPI 坐标与 SendInput 封装
 │   └── tasks/
-│       ├── BasePPTask.py    # 任务基类，读游戏按键
+│       ├── BasePPTask.py    # 统一任务基类（三模式后台路由、暂停感知 loop、游戏按键）
+│       ├── LauncherTask.py  # 自动识别 Google Play / 官方启动器并后台点击开始游戏
 │       ├── DailyTask.py     # 一键日常
 │       └── AutoDialogTask.py# 自动对话（触发任务）
+├── ok_templates/            # 原始 16:9 完整截图与源 COCO 标注
 ├── assets/
-│   └── coco_annotations.json# 模板标注（COCO 格式）
+│   ├── templates/           # Split 拆分导出的运行期模板 PNG
+│   └── coco_annotations.json# 向后兼容的 COCO 元数据
+├── docs/                    # 架构设计、完全后台与 ChildSession、AI 自动化文档
 ├── icons/icon.png
-├── docs/banner.jpg          # README 横幅
-├── tests/                   # pytest
+├── tests/                   # pytest 单元测试
 ├── requirements.in          # 直接依赖
 ├── requirements.txt         # 锁定版本
 ├── pyappify.yml             # PyAppify 打包配置
@@ -93,11 +112,15 @@ ok-pp/
 ## 开发
 
 ```powershell
-.venv\Scripts\python.exe main_debug.py     # 调试模式启动
-.venv\Scripts\python.exe -m pytest         # 跑测试
+.venv\Scripts\python.exe main_debug.py     # 调试模式 GUI 启动
+.venv\Scripts\python.exe start_mcp.py      # 开发者 / AI Agent Headless MCP 服务
+.venv\Scripts\python.exe -m pytest         # 运行单元测试
+.venv\Scripts\python.exe -m ruff check src tests  # 静态代码检查
 ```
 
-加新任务：在 `src/tasks/` 写一个继承 `BasePPTask` 的类，再到 `src/config.py` 的 `onetime_tasks` 或 `trigger_tasks` 里登记。模板按 1920×1080 截图标注，写进 `assets/coco_annotations.json`。调界面时可以接 ok-script 的 MCP，见它的 [文档](https://github.com/ok-oldking/ok-script#connect-through-mcp)。
+- **完全后台运行**：支持 Windows `ChildSession` 隔离后台（含 `ok-manager` 子会话内调度），以及非 `ChildSession` 普通桌面的 `WGC` + `PPInteraction` 无感后台，详见 [完全后台运行与 ChildSession 架构指南](docs/background-and-child-session.md)。
+- **AI 协作与开发规范**：见 [AGENTS.md](AGENTS.md)、[系统架构设计](docs/architecture.md) 与 [AI 自动化与开发闭环指南](docs/ai-automation.md)。
+- **新增任务**：在 `src/tasks/` 继承 `BasePPTask`，到 `src/config.py` 登记；模板采用 `ok_templates/` + `assets/templates/` Split 管线。
 
 ## 用到什么
 

@@ -35,6 +35,13 @@ class TestDailyTask(TaskTestCase):
         self.assertEqual("无", self.task.info_get("完成"))
         self.assertEqual("、".join(DAILY_STEPS), self.task.info_get("跳过"))
 
+    def test_real_task_active_time_loop_and_runtime_mode(self):
+        self.assertEqual("desktop_background", self.task.runtime_mode)
+        self.assertFalse(self.task.is_child_session_mode)
+        # 在真实 TaskTestCase 运行时中调用 loop() 不应抛属性异常
+        out = list(self.task.loop(time_out=0.0, yield_frame=False, raise_if_time_out=False))
+        self.assertEqual([], out)
+
 
 if __name__ == "__main__":
     unittest.main()

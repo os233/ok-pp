@@ -13,7 +13,7 @@
 </div>
 
 > [!NOTE]
-> The scaffold is up: ok-script starts, and the task list shows "Daily" and "Auto Dialogue". Game UI templates haven't been captured yet, so every daily step is currently logged as skipped.
+> The scaffold is up: ok-script starts, and the task list shows "Launch Game", "Daily", and "Auto Dialogue". Game UI templates haven't been captured yet, so every daily step is currently logged as skipped.
 
 ## What is this
 
@@ -26,12 +26,13 @@ The global client uses a HoYoverse Account and has four servers: America, Asia, 
 | Area | Tasks | Progress |
 | --- | --- | --- |
 | Dailies | Mail, event check-in, Loomi Footprints, Encyclopedia, Galactic Bazaar social rewards, gift codes | Task frame done, waiting on templates |
+| Launch | Launch Game: detects the Google Play / official launcher channel and starts the client | Written, not fully verified on a live game |
 | Resident assist | Auto-dialogue | Written, not calibrated, off by default |
 | Resident assist | Pickup, reel, eat, jump, clamming, bug catching, cooking | Planned |
 | Fishing | Coastal patrol, bazaar bridge, spot fishing | Planned |
 | Navigation | Beacon navigation, travel to Galactic Bazaar or a Neighbor | Planned |
 | Workbenches | Crop & compost, flower hybridizing, recipes (offline lookup) | Planned |
-| Other | Game launch/close, scheduled runs, hotkeys | Built into ok-script |
+| Other | Scheduled runs, hotkeys | Built into ok-script |
 
 The feature list follows [MaaPetit](https://github.com/architect9331/MaaPetit); the implementation uses ok-script instead.
 
@@ -41,6 +42,16 @@ The feature list follows [MaaPetit](https://github.com/architect9331/MaaPetit); 
 - **Background when possible** — if the game and ok-script allow it, tasks run without taking your mouse.
 - **Chinese first** — templates, OCR, task names, and settings target Simplified Chinese; English comes later.
 - **Click, don't type** — pick tasks in ok-script's Qt GUI, no terminal needed.
+
+## Appearance
+
+ok-script currently has no project-level theme or color setting, so the look of the GUI is up to each user:
+
+- **Light / dark** — choose Light, Dark, or Use system setting under Settings.
+- **Accent color** — follows Windows "Personalization → Colors → Accent color". To match the banner's slate blue, set a system accent close to `#5B8BA8`; in light mode ok-script darkens the accent automatically so button text stays readable.
+- **Window backdrop** — the backdrop option (Mica / Acrylic / None) only appears in Settings on Windows 11; Windows 10 always uses a solid background.
+
+The project will not patch ok-script's UI code just for theming.
 
 ## Quick start
 
@@ -58,30 +69,38 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 Without uv: `py -3.12 -m venv .venv`, then `.venv\Scripts\python.exe -m pip install -r requirements.txt`.
 
 > [!IMPORTANT]
-> If the game runs as administrator, start ok-pp as administrator too, or its input won't reach the game window.
+> If the game or its launcher (`HYP.exe`) runs as administrator, start ok-pp as administrator too, or it can't interact with their windows. Google Play Games on PC accounts are detected automatically; with the global "启动方式" (Launch Method) setting, ok-pp opens the game launcher through the `googleplaygames://` protocol and clicks "Start Game" for you.
 
 ## Directory layout
 
 ```text
 ok-pp/
-├── main.py                  # entry point
-├── main_debug.py            # debug entry: verbose logs, auto-crops templates
+├── AGENTS.md                # mandatory rules for AI coding agents; Skills / docs routing
+├── main.py                  # end-user Qt GUI entry (MCP off)
+├── main_debug.py            # debug entry, more verbose logs
+├── start_mcp.py             # headless MCP entry for developers / AI agents
+├── .agents/skills/          # project Skills (incl. dynamic discovery of ok-script's bundled Skills)
 ├── src/
-│   ├── config.py            # ok-script config: process, capture, interaction, OCR, task list
+│   ├── config.py            # ok-script config: process, ChildSession, capture, interaction, OCR, task list
 │   ├── globals.py           # app-wide singleton (recipe and flower tables later)
+│   ├── core/
+│   │   └── game_locator.py  # dynamic discovery of game client, launcher, and distribution channel (no hard-coded paths)
 │   ├── interaction/
-│   │   ├── pp_interaction.py# PPInteraction: Unity background cursor-borrow UI + foreground scancode keys
-│   │   ├── mouse_blocker.py # WH_MOUSE_LL mouse hook to block physical jitter while borrowing cursor
-│   │   └── window.py        # window lookup, safe focus, Per-Monitor DPI coords, SendInput helpers
+│   │   ├── pp_interaction.py# PPInteraction: non-ChildSession unobtrusive background UI input + dual-channel keyboard
+│   │   ├── mouse_blocker.py # WH_MOUSE_LL low-level mouse guard (lease protection + physical motion replay)
+│   │   └── window.py        # window lookup, user-activity yielding, work-area bounds, DPI coords, SendInput helpers
 │   └── tasks/
-│       ├── BasePPTask.py    # base task, reads game key bindings
+│       ├── BasePPTask.py    # shared base task (three-mode background routing, pause-aware loop, game keys)
+│       ├── LauncherTask.py  # detects Google Play / official launcher and clicks Start Game in the background
 │       ├── DailyTask.py     # dailies
 │       └── AutoDialogTask.py# auto-dialogue (trigger task)
+├── ok_templates/            # raw full 16:9 screenshots and source COCO annotations
 ├── assets/
-│   └── coco_annotations.json# template annotations (COCO)
+│   ├── templates/           # runtime template PNGs exported by the Split pipeline
+│   └── coco_annotations.json# COCO metadata kept for backward compatibility
+├── docs/                    # architecture, full background / ChildSession, AI automation docs
 ├── icons/icon.png
-├── docs/banner.jpg          # README banner
-├── tests/                   # pytest
+├── tests/                   # pytest unit tests
 ├── requirements.in          # direct dependencies
 ├── requirements.txt         # pinned versions
 ├── pyappify.yml             # PyAppify packaging
@@ -93,11 +112,15 @@ ok-pp/
 ## Development
 
 ```powershell
-.venv\Scripts\python.exe main_debug.py     # start in debug mode
-.venv\Scripts\python.exe -m pytest         # run tests
+.venv\Scripts\python.exe main_debug.py     # start the GUI in debug mode
+.venv\Scripts\python.exe start_mcp.py      # headless MCP server for developers / AI agents
+.venv\Scripts\python.exe -m pytest         # run unit tests
+.venv\Scripts\python.exe -m ruff check src tests  # static checks
 ```
 
-To add a task, subclass `BasePPTask` in `src/tasks/` and register it under `onetime_tasks` or `trigger_tasks` in `src/config.py`. Templates are annotated on 1920×1080 screenshots in `assets/coco_annotations.json`. For UI work you can connect ok-script's MCP; see its [docs](https://github.com/ok-oldking/ok-script#connect-through-mcp).
+- **Full background running** — supports Windows `ChildSession` isolated background runs (including scheduling inside an `ok-manager` child session), and unobtrusive background runs on a normal desktop via `WGC` + `PPInteraction` without `ChildSession`. See the [full background & ChildSession guide](docs/background-and-child-session.md) (Chinese).
+- **AI collaboration and conventions** — see [AGENTS.md](AGENTS.md), [architecture](docs/architecture.md), and the [AI automation & dev loop guide](docs/ai-automation.md) (Chinese).
+- **Adding a task** — subclass `BasePPTask` in `src/tasks/` and register it in `src/config.py`; templates use the `ok_templates/` + `assets/templates/` Split pipeline.
 
 ## Built with
 
@@ -112,7 +135,7 @@ To add a task, subclass `BasePPTask` in `src/tasks/` and register it under `onet
 - [MaaPetit](https://github.com/architect9331/MaaPetit) — a MaaFramework assistant for the same game; feature scope and terminology.
 - [ok-ap](https://github.com/longer-sausage/ok-ap) — *Azur Promilia*; project layout and task organization.
 - [ok-nte](https://github.com/BnanZ0/ok-nte) — *Neverness To Everness*; config, i18n, and docs.
-- [ok-use](https://github.com/ok-oldking/ok-use) — Windows desktop automation, used for UI checks.
+- [ok-use](https://github.com/ok-oldking/ok-use) — Windows desktop automation, used for UI work and acceptance checks.
 
 ## Disclaimer
 
