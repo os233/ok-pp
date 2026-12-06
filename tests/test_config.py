@@ -1,10 +1,11 @@
-"""配置自检：任务登记的模块和类都能导入，关键字段没写错。"""
+"""配置自检：任务登记的模块和类都能导入，窗口与交互层配置无误。"""
 
 import importlib
 import json
 import os
 
-from src.config import GAME_EXE, config
+from src.config import GAME_EXE, GAME_HWND_CLASS, config
+from src.interaction import PPInteraction
 
 
 def test_every_registered_task_is_importable():
@@ -14,7 +15,11 @@ def test_every_registered_task_is_importable():
 
 
 def test_game_window_targets_petit_planet():
-    assert config["windows"]["exe"] == [GAME_EXE]
+    win = config["windows"]
+    assert win["exe"] == [GAME_EXE]
+    assert win["hwnd_class"] == GAME_HWND_CLASS
+    assert win["interaction"][0] is PPInteraction
+    assert win["capture_method"][0] == "WGC"
     assert config["supported_resolution"]["ratio"] == "16:9"
 
 

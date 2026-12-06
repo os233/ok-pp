@@ -67,8 +67,12 @@ ok-pp/
 ├── main.py                  # entry point
 ├── main_debug.py            # debug entry: verbose logs, auto-crops templates
 ├── src/
-│   ├── config.py            # ok-script config: process, capture, OCR, task list
+│   ├── config.py            # ok-script config: process, capture, interaction, OCR, task list
 │   ├── globals.py           # app-wide singleton (recipe and flower tables later)
+│   ├── interaction/
+│   │   ├── pp_interaction.py# PPInteraction: Unity background cursor-borrow UI + foreground scancode keys
+│   │   ├── mouse_blocker.py # WH_MOUSE_LL mouse hook to block physical jitter while borrowing cursor
+│   │   └── window.py        # window lookup, safe focus, Per-Monitor DPI coords, SendInput helpers
 │   └── tasks/
 │       ├── BasePPTask.py    # base task, reads game key bindings
 │       ├── DailyTask.py     # dailies

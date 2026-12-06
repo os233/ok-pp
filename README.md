@@ -67,8 +67,12 @@ ok-pp/
 ├── main.py                  # 程序入口
 ├── main_debug.py            # 调试入口，日志更详细，会自动裁剪模板
 ├── src/
-│   ├── config.py            # ok-script 配置：进程名、截图、OCR、任务列表
+│   ├── config.py            # ok-script 配置：进程名、截图、交互层、OCR、任务列表
 │   ├── globals.py           # 全局单例（食谱表、花朵配方以后放这）
+│   ├── interaction/
+│   │   ├── pp_interaction.py# PPInteraction：Unity 后台借光标 UI 交互 + 前台扫描码键盘
+│   │   ├── mouse_blocker.py # WH_MOUSE_LL 低级鼠标钩子，借光标时防物理抖动
+│   │   └── window.py        # 窗口枚举、安全置前、Per-Monitor DPI 坐标与 SendInput 封装
 │   └── tasks/
 │       ├── BasePPTask.py    # 任务基类，读游戏按键
 │       ├── DailyTask.py     # 一键日常

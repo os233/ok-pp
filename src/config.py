@@ -1,27 +1,36 @@
 """ok-pp 的 ok-script 配置。
 
-所有任务、截图方式、OCR、分辨率都在这里登记，``main.py`` 直接把 ``config`` 交给 ``ok.OK``。
+所有任务、截图方式、交互层、OCR、分辨率都在这里登记，``main.py`` 直接把 ``config`` 交给 ``ok.OK``。
 """
 
 import os
 
 from ok import ConfigOption
 
+from src.interaction import PPInteraction
+
 # 版本号由打包流程改写，本地开发保持 dev
 version = "dev"
 
-GAME_EXE = "petitplanet.exe"
+GAME_EXE = "PetitPlanet.exe"
+GAME_HWND_CLASS = "UnityWndClass"
 REPO_URL = "https://github.com/os233/ok-pp"
 
 game_key_option = ConfigOption(
     "游戏按键",
     {
         "交互": "f",
-        "跳跃": "space",
+        "翻越": "space",
+        "背包": "e",
         "地图": "m",
-        "背包": "b",
+        "络米足迹": "l",
+        "活动中心": "f2",
+        "便携餐食": "z",
+        "快速收起工具": "r",
+        "工具环": "tab",
+        "手机": "esc",
     },
-    description="和游戏内按键设置保持一致，改过键位的话这里也要改",
+    description="和游戏「设置 → 控制」保持一致，改过键位的话这里也要改",
 )
 
 config = {
@@ -43,12 +52,14 @@ config = {
     },
     "windows": {
         "exe": [GAME_EXE],
-        # PostMessage 能后台就后台，不行再退到前台输入
-        "interaction": ["PostMessage", "Genshin", "Pynput", "PyDirect", "ForegroundPostMessage"],
-        "capture_method": ["WGC", "BitBlt_RenderFull", "BitBlt"],
-        "check_hdr": True,
+        "hwnd_class": GAME_HWND_CLASS,
+        # PPInteraction: 针对 Unity 2022.3 + MHYSDKInputSystem 定制（后台借光标 UI 交互 + 前台扫描码键盘）
+        "interaction": [PPInteraction, "Pynput", "PyDirect"],
+        # WGC 实测后台被遮挡可稳定 15ms/帧截满 1920x1080
+        "capture_method": ["WGC", "BitBlt_RenderFull"],
+        "check_hdr": False,
         "force_no_hdr": False,
-        "require_bg": False,
+        "require_bg": True,
     },
     "window_size": {
         "width": 1200,
