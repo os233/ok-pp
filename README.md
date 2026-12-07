@@ -2,6 +2,8 @@
 
 <img src="docs/banner.jpg" alt="ok-pp：《星布谷地》（Petit Planet）自动化脚本" width="100%">
 
+# ok-pp — 《星布谷地》(Petit Planet / PP) 国际服 Windows 后台自动化脚本
+
 **简体中文** · [English](README_en.md)
 
 <img src="https://img.shields.io/badge/状态-骨架-F5C842?style=flat-square&labelColor=5B8BA8" alt="状态：骨架">
@@ -12,14 +14,24 @@
 
 </div>
 
+**ok-pp** 是面向 HoYoverse《星布谷地》（Petit Planet，简称 PP）国际服的 Windows 桌面自动化脚本与日常辅助工具，基于 ok-script 与 OnnxOCR（OpenVINO）构建。通过纯截图识别与模拟键鼠完成启动游戏、自动跳过对话与后续一键日常、钓鱼等重复操作，支持 Windows 无感后台与 ChildSession 隔离运行，不读内存、不改游戏文件、不注入进程。
+
 > [!NOTE]
-> 骨架刚搭好：ok-script 能启动，任务列表里有「启动游戏」「一键日常」和「自动对话」，但游戏界面的模板还没采集，日常每一步目前都会记作跳过。
+> **当前进度（骨架阶段）**：`ok-script` 主程序与三模式后台交互层已跑通，任务列表已接入「启动游戏」「一键日常」和「自动对话」；但游戏界面模板尚未采集，目前「一键日常」各步骤会记作跳过，「启动游戏」与「自动对话」仍待实机完整校准。
+
+<!-- TODO: 后续补充主界面 GUI 或后台运行实拍截图：![ok-pp 主界面演示](docs/screenshot-main.png) -->
 
 ## 这是什么
 
-截图识别加模拟键鼠，替你做《星布谷地》里每天重复的那部分：清飞件箱、点签到、领络米足迹，然后蹲在岸边钓鱼。不读内存，不改游戏文件，不注入进程。
+国际版《星布谷地》（Petit Planet）使用 HoYoverse 通行证，包含 America、Asia、Europe、TW/HK/MO 四个区服。作者日常游玩亚服，模板与 OCR 优先按**简体中文界面（16:9 窗口模式）**制作，其他国际服区服使用简体中文界面同样兼容；国服「露卡之心」为独立客户端，本项目不作支持。
 
-国际版 Petit Planet 用 HoYoverse 通行证，分 America、Asia、Europe、TW/HK/MO 四服。我玩亚服，模板先按亚服的简体中文界面做，其他服界面一样也能用。国服「露卡之心」是另一套客户端，这里不管。
+### 当前已落地能力
+
+- **三模式后台交互与截图**：支持 Windows `ChildSession` 隔离后台（兼容 `ok-manager`）及普通桌面 `WGC` + `PPInteraction` 无感后台，已完成 `PetitPlanet.exe` 实机交互验证。
+- **多渠道自动启动（待完整验证）**：自动识别 Google Play Games on PC、官方启动器（`HYP.exe`）与直接启动，支持启动器后台 OCR 识别与零抢焦点击。
+- **自动对话原型（默认关闭）**：基于 OCR 检测右上角「跳过」按钮，待 1920×1080 实机坐标校准。
+- **一键日常框架（待采集模板）**：已实现飞件箱、活动签到、络米足迹、万象收藏、星空街市交游、兑换码 6 步调度与去重逻辑，模板到位后即可启用。
+- **开发者与 AI 协作支持**：内置 `main_debug.py` 调试入口与 `start_mcp.py` Headless MCP 服务。
 
 ## 功能
 
