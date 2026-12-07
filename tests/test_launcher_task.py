@@ -2,26 +2,43 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import cv2
 import numpy as np
 import pytest
 from ok import TaskDisabledException
+from ok.feature.FeatureSet import FeatureSet
 
 from src.config import GAME_EXE, GAME_HWND_CLASS
-from src.tasks.LauncherTask import LauncherTask, classify_launcher_button
+from src.tasks.LauncherTask import (
+    WORLD_HUD_FEATURES,
+    LauncherTask,
+    classify_ingame_text,
+    classify_launcher_button,
+    is_dangerous_ingame_context,
+)
 
 
-def _make_bare_launcher_task(*, in_child_session: bool = False, uses_child_session: bool = False, connected: bool = True):
+def _make_bare_launcher_task(
+    *,
+    in_child_session: bool = False,
+    uses_child_session: bool = False,
+    connected: bool = True,
+):
     """构造无真实外部依赖的 LauncherTask 与桩执行器/设备管理器。"""
     task = object.__new__(LauncherTask)
     task._active_time_paused_total = 0.0
     task._seen_executor_pause_start = None
     task._task_pause_started_at = None
     task.enable_after_start = True
+    task.config = {"启动后自动进入游戏": False, "进入游戏超时(秒)": 180}
     task.info_set = MagicMock()
     task.log_info = MagicMock()
+    task.log_warning = MagicMock()
+    task.log_error = MagicMock()
     task.sleep = MagicMock()
     task.get_global_config = MagicMock(
         return_value={
@@ -366,3 +383,341 @@ def test_launcher_task_times_out_cleanly_when_launcher_never_starts_game():
         task.run()
 
     dm.ensure_capture.assert_not_called()
+
+
+def test_classify_ingame_text_covers_states_and_blocks_dangerous_buttons():
+    assert classify_ingame_text("• 开始游戏 •") == "enter"
+    assert classify_ingame_text("進入遊戲") == "enter"
+    assert classify_ingame_text("Tap to Enter") == "enter"
+    assert classify_ingame_text("确定") == "popup_confirm"
+    assert classify_ingame_text("全部领取") == "popup_confirm"
+    assert classify_ingame_text("Skip") == "popup_confirm"
+    assert classify_ingame_text("正在下载资源 45%") == "updating"
+    assert classify_ingame_text("文件下载中 163.5MB/222.6MB 1.3MB/s 73%") == "updating"
+    assert classify_ingame_text("文件校验中 88%") == "updating"
+    assert classify_ingame_text("Verifying resources") == "updating"
+    assert classify_ingame_text("请先登录后再试") == "login_required"
+    assert classify_ingame_text("扫码登录") == "login_required"
+    assert classify_ingame_text("即将退出游戏，稍后将会从 Google Play Games 打开游戏") == "google_play_exit"
+    # 包含退出/取消等危险词的文本不得误判为安全确认按钮，并能识别危险弹窗上下文
+    assert classify_ingame_text("退出登录") is None
+    assert classify_ingame_text("确认取消") is None
+    assert classify_ingame_text("") is None
+    assert is_dangerous_ingame_context("确定要退出游戏吗？") is True
+    assert is_dangerous_ingame_context("当前账号已在其他设备登录") is True
+    assert is_dangerous_ingame_context("是否领取今日签到奖励") is False
+
+
+def test_launcher_task_default_config_and_skip_when_disabled():
+    task, _, _, _ = _make_bare_launcher_task(connected=True)
+    # 校验真实默认配置键存在且默认开启
+    real_task = LauncherTask.__new__(LauncherTask)
+    from ok import BaseTask
+
+    with patch.object(BaseTask, "__init__", lambda self, *a, **kw: None):
+        real_task.default_config = {}
+        real_task.config_description = {}
+        real_task.config_type = {}
+        LauncherTask.__init__(real_task)
+    assert real_task.default_config["启动后自动进入游戏"] is True
+    assert real_task.default_config["进入游戏超时(秒)"] == 180
+
+    # 关闭自动进游开关时，fast path 不应触发 _enter_game
+    task.config["启动后自动进入游戏"] = False
+    task._enter_game = MagicMock()
+    task._find_game_window = MagicMock(
+        return_value={"hwnd": 300, "process": GAME_EXE, "hwnd_class": GAME_HWND_CLASS, "width": 1920, "height": 1080}
+    )
+    with patch("src.tasks.LauncherTask.communicate"), patch("src.tasks.LauncherTask.og", SimpleNamespace(app=None)):
+        assert task.run() is True
+    task._enter_game.assert_not_called()
+
+
+def test_launcher_task_enter_game_fast_path_when_already_in_world():
+    task, _, _, _ = _make_bare_launcher_task(connected=True)
+    task.config["启动后自动进入游戏"] = True
+    fake_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    task.next_frame = MagicMock(return_value=fake_frame)
+    task.click_box = MagicMock()
+    task.ocr = MagicMock(return_value=[])
+    task.find_one = MagicMock(
+        side_effect=lambda name, **_: SimpleNamespace(x=10, y=10) if name in WORLD_HUD_FEATURES[:2] else None
+    )
+
+    clock = iter([0.0, 0.1, 0.4, 0.7])
+    task.active_time = MagicMock(side_effect=lambda: next(clock, 1.0))
+
+    task._enter_game(timeout=30.0)
+    task.click_box.assert_not_called()
+    task.ocr.assert_not_called()
+    task.info_set.assert_any_call("当前阶段", "已进入游戏")
+
+
+def test_launcher_task_enter_game_full_flow_with_updating_and_popup():
+    task, _, _, _ = _make_bare_launcher_task(connected=True)
+    task.config["启动后自动进入游戏"] = True
+    fake_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    task.next_frame = MagicMock(return_value=fake_frame)
+    task.click_box = MagicMock()
+
+    # 第 1~5 帧不在大世界，第 6~7 帧连续命中大世界 HUD
+    world_seq = iter([False, False, False, False, False, True, True])
+    task._is_in_game_world = MagicMock(side_effect=lambda _f=None: next(world_seq, True))
+
+    enter_1 = SimpleNamespace(name="开始游戏", center=lambda: (960, 880))
+    enter_2 = SimpleNamespace(name="进入游戏", center=lambda: (960, 880))
+    upd_box = SimpleNamespace(name="正在下载资源", center=lambda: (960, 540))
+    pop_box = SimpleNamespace(name="确定", center=lambda: (960, 700))
+
+    def _ocr(x=0, y=0, to_x=1, to_y=1, *, frame=None, name=None, log=False):
+        if name == "ingame_enter_roi":
+            return next(_ocr.enter_iter, [])
+        if name == "ingame_popup_roi":
+            return next(_ocr.popup_iter, [])
+        return []
+
+    # 每帧先扫 popup_roi 检查阻断/热更新/风险弹窗，再扫 enter_roi
+    _ocr.popup_iter = iter([[], [], [upd_box], [pop_box], []])
+    _ocr.enter_iter = iter([[enter_1], [enter_2], [], []])
+    task.ocr = MagicMock(side_effect=_ocr)
+
+    # 验证第 3 帧遇到更新时即使原 timeout=15s 也会自动顺延而不超时
+    now_box = [0.0]
+
+    def _next_frame():
+        now_box[0] += 3.5
+        return fake_frame
+
+    task.next_frame = MagicMock(side_effect=_next_frame)
+    task.active_time = MagicMock(side_effect=lambda: now_box[0])
+
+    task._enter_game(timeout=15.0)
+    assert [c.args[0].name for c in task.click_box.call_args_list] == ["开始游戏", "进入游戏", "确定"]
+    assert all(c.kwargs.get("down_time") == 0.05 for c in task.click_box.call_args_list)
+    task.info_set.assert_any_call("当前阶段", "已进入游戏")
+
+
+@pytest.mark.parametrize(
+    ("ocr_text", "expected_msg"),
+    [
+        ("即将退出游戏，稍后将会从 Google Play Games 打开游戏", "Google Play"),
+        ("请先登录账号", "手动完成登录"),
+    ],
+)
+def test_launcher_task_enter_game_raises_on_blocking_dialog(ocr_text, expected_msg):
+    task, _, _, _ = _make_bare_launcher_task(connected=True)
+    fake_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    task.next_frame = MagicMock(return_value=fake_frame)
+    task._is_in_game_world = MagicMock(return_value=False)
+    task.click_box = MagicMock()
+
+    def _ocr(x=0, y=0, to_x=1, to_y=1, *, frame=None, name=None, log=False):
+        if name == "ingame_popup_roi":
+            return [SimpleNamespace(name=ocr_text, center=lambda: (960, 680))]
+        return []
+
+    task.ocr = MagicMock(side_effect=_ocr)
+    clock = iter([0.0, 0.1, 0.2])
+    task.active_time = MagicMock(side_effect=lambda: next(clock, 0.3))
+
+    with pytest.raises(TaskDisabledException, match=expected_msg):
+        task._enter_game(timeout=30.0)
+    task.click_box.assert_not_called()
+    task.log_error.assert_called_once()
+
+
+def test_launcher_task_enter_game_prioritizes_blocking_modal_over_bottom_enter_button():
+    """中央弹出阻断框且底部仍露出「开始游戏」时，必须优先阻断而绝不盲点底部入口。"""
+    task, _, _, _ = _make_bare_launcher_task(connected=True)
+    fake_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    task.next_frame = MagicMock(return_value=fake_frame)
+    task._is_in_game_world = MagicMock(return_value=False)
+    task.click_box = MagicMock()
+
+    def _ocr(x=0, y=0, to_x=1, to_y=1, *, frame=None, name=None, log=False):
+        if name == "ingame_popup_roi":
+            return [SimpleNamespace(name="请先登录账号", center=lambda: (960, 540))]
+        if name == "ingame_enter_roi":
+            return [SimpleNamespace(name="开始游戏", center=lambda: (960, 880))]
+        return []
+
+    task.ocr = MagicMock(side_effect=_ocr)
+    clock = iter([0.0, 0.1, 0.2])
+    task.active_time = MagicMock(side_effect=lambda: next(clock, 0.3))
+
+    with pytest.raises(TaskDisabledException, match="手动完成登录"):
+        task._enter_game(timeout=30.0)
+    task.click_box.assert_not_called()
+    task.log_error.assert_called_once()
+
+
+def test_launcher_task_enter_game_blocks_confirm_click_in_dangerous_dialog_context():
+    """弹窗正文含退出/删除等高风险语义且配独立「确定」按钮时，严禁自动点击「确定」。"""
+    task, _, _, _ = _make_bare_launcher_task(connected=True)
+    fake_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    task.next_frame = MagicMock(return_value=fake_frame)
+    task._is_in_game_world = MagicMock(return_value=False)
+    task.click_box = MagicMock()
+
+    def _ocr(x=0, y=0, to_x=1, to_y=1, *, frame=None, name=None, log=False):
+        if name == "ingame_popup_roi":
+            return [
+                SimpleNamespace(name="确定要退出游戏吗？", center=lambda: (960, 480)),
+                SimpleNamespace(name="确定", center=lambda: (1060, 620)),
+            ]
+        return []
+
+    task.ocr = MagicMock(side_effect=_ocr)
+    clock = iter([0.0, 0.1, 0.2, 0.3, 0.4, 35.0])
+    task.active_time = MagicMock(side_effect=lambda: next(clock, 35.0))
+
+    with pytest.raises(TaskDisabledException, match="超时"):
+        task._enter_game(timeout=30.0)
+    task.click_box.assert_not_called()
+    task.info_set.assert_any_call("当前阶段", "检测到风险弹窗，等待处理")
+
+
+def test_launcher_task_enter_game_timeout_raises():
+    task, _, _, _ = _make_bare_launcher_task(connected=True)
+    fake_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    task.next_frame = MagicMock(return_value=fake_frame)
+    task._is_in_game_world = MagicMock(return_value=False)
+    task.ocr = MagicMock(return_value=[])
+    clock = iter([0.0, 0.1, 35.0])
+    task.active_time = MagicMock(side_effect=lambda: next(clock, 35.0))
+
+    with pytest.raises(TaskDisabledException, match="超时"):
+        task._enter_game(timeout=30.0)
+
+
+def test_launcher_task_child_session_host_invokes_enter_game_when_enabled():
+    task, dm, _, _ = _make_bare_launcher_task(uses_child_session=True, connected=True)
+    task.config["启动后自动进入游戏"] = True
+    task.config["进入游戏超时(秒)"] = 120
+    fake_client = SimpleNamespace(
+        call=MagicMock(return_value={"exists": True, "width": 1920, "height": 1080}),
+        try_call=MagicMock(return_value={"ok": True}),
+    )
+    dm.child_session_client = MagicMock(return_value=fake_client)
+    task._attach_child_session_game = MagicMock()
+    task._enter_game = MagicMock(return_value=True)
+
+    assert task.run() is True
+    task._attach_child_session_game.assert_called_once()
+    task._enter_game.assert_called_once_with(timeout=120.0)
+
+
+def test_launcher_task_enter_game_aborts_quickly_when_game_window_disconnects():
+    """进游等待期间游戏窗口或子会话断开超过阈值时应迅速退出，且不得经 TaskExecutor.sleep 死锁。"""
+    task, dm, _, _ = _make_bare_launcher_task(uses_child_session=True, connected=False)
+    fake_client = SimpleNamespace(try_call=MagicMock(return_value={"exists": False}))
+    dm.child_session_client = MagicMock(return_value=fake_client)
+    task.next_frame = MagicMock(return_value=None)
+    # 明确禁止断连分支调用可能阻塞在 should_capture()==False 上的 task.sleep
+    task.sleep = MagicMock(side_effect=AssertionError("断连分支不得调用 task.sleep"))
+    task._pause_aware_wait = MagicMock()
+
+    clock = iter([0.0, 0.1, 0.2, 0.3, 1.5, 1.6, 5.0, 5.1, 5.2])
+    task.active_time = MagicMock(side_effect=lambda: next(clock, 10.0))
+
+    with pytest.raises(TaskDisabledException, match="已断开"):
+        task._enter_game(timeout=180.0)
+    assert task._pause_aware_wait.call_count >= 1
+    task.info_set.assert_any_call("当前阶段", "游戏已断开")
+    task.log_error.assert_called_once()
+
+
+def test_launcher_task_restarts_launch_flow_after_pause_resume_when_game_gone():
+    """进游期间用户点击暂停再恢复且游戏已关闭时，应自动重新执行一次完整拉起流程。"""
+    task, dm, executor, _ = _make_bare_launcher_task(uses_child_session=True, connected=True)
+    task.config["启动后自动进入游戏"] = True
+    executor.pause_start = 100.0
+
+    # 第一次进入 _enter_game 模拟：暂停恢复后 pause_start 变化，且拿不到帧、子会话游戏已不在
+    call_state = {"attempt": 0}
+    fake_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+
+    def _next_frame():
+        if call_state["attempt"] == 1:
+            executor.pause_start = 200.0
+            return None
+        return fake_frame
+
+    fake_client = SimpleNamespace(
+        try_call=MagicMock(side_effect=lambda cmd, **_: {"exists": False} if cmd == "window_info" else {"ok": True}),
+    )
+    dm.child_session_client = MagicMock(return_value=fake_client)
+    task.next_frame = MagicMock(side_effect=_next_frame)
+    task._is_in_game_world = MagicMock(return_value=True)
+    clock = iter([float(i) * 0.2 for i in range(30)])
+    task.active_time = MagicMock(side_effect=lambda: next(clock, 10.0))
+
+    def _fake_run_once():
+        call_state["attempt"] += 1
+        return task._enter_game(timeout=30.0)
+
+    task._run_once = MagicMock(side_effect=_fake_run_once)
+
+    assert task.run() is True
+    assert task._run_once.call_count == 2
+
+
+def test_launcher_task_attach_child_session_game_aborts_when_agent_disconnects():
+    """等待子会话游戏窗口期间若子会话代理停止，应快速退出而非卡满超时。"""
+    task, dm, _, _ = _make_bare_launcher_task(uses_child_session=True, connected=False)
+    task._pause_aware_wait = MagicMock()
+    fake_client = SimpleNamespace(try_call=MagicMock(return_value=None))
+    clock = iter([0.0, 0.1, 0.2, 4.5, 4.6])
+    task.active_time = MagicMock(side_effect=lambda: next(clock, 10.0))
+
+    with pytest.raises(TaskDisabledException, match="子会话代理已断开"):
+        task._attach_child_session_game(dm, fake_client, timeout=180.0, require_stable=True)
+    task.log_error.assert_called_once()
+
+
+def test_launcher_task_drive_child_session_launcher_aborts_when_agent_disconnects():
+    """等待子会话启动器窗口期间若子会话代理停止，应快速退出并恢复追踪游戏配置。"""
+    task, _, _, _ = _make_bare_launcher_task(uses_child_session=True, connected=False)
+    task._pause_aware_wait = MagicMock()
+    configured: list[dict] = []
+
+    def _try_call(cmd, **kwargs):
+        if cmd == "configure":
+            configured.append(dict(kwargs["window"]))
+            return {"ok": True}
+        return None
+
+    fake_client = SimpleNamespace(
+        call=MagicMock(side_effect=lambda cmd, **kw: {"ok": True}),
+        try_call=MagicMock(side_effect=_try_call),
+    )
+    clock = iter([0.0, 0.1, 0.2, 4.5, 4.6])
+    task.active_time = MagicMock(side_effect=lambda: next(clock, 10.0))
+
+    with pytest.raises(TaskDisabledException, match="子会话代理已断开"):
+        task._drive_child_session_launcher(fake_client, timeout=180.0)
+    task.log_error.assert_called_once()
+    assert configured and configured[-1]["exe"] == [GAME_EXE]
+
+
+def test_world_hud_split_templates_match_positive_and_reject_negative_fixtures():
+    root = Path(__file__).resolve().parent.parent
+    template_dir = root / "assets" / "templates"
+    ok_templates_dir = root / "ok_templates"
+    assert template_dir.is_dir()
+
+    fs = FeatureSet(False, None, 0.002, 0.002, default_threshold=0.78, template_folder=str(template_dir))
+
+    for pos_name in ("world_hud_1.png", "world_hud_2.png", "world_hud_sky_bg.png"):
+        pos_frame = cv2.imread(str(ok_templates_dir / pos_name))
+        assert pos_frame is not None
+        for feat in WORLD_HUD_FEATURES:
+            boxes = fs.find_feature(pos_frame, feat, threshold=0.78)
+            assert len(boxes) == 1, f"{pos_name} 应唯一命中 {feat}"
+
+    for neg_name in ("title_screen.png", "loading_screen.png"):
+        neg_frame = cv2.imread(str(ok_templates_dir / neg_name))
+        assert neg_frame is not None
+        for feat in WORLD_HUD_FEATURES:
+            boxes = fs.find_feature(neg_frame, feat, threshold=0.78)
+            assert boxes == [], f"{neg_name} 不应误命中 {feat}"

@@ -1,0 +1,68 @@
+{
+  "images": [
+    {
+      "id": 1,
+      "file_name": "world_hud_1.png",
+      "width": 1920,
+      "height": 1080
+    }
+  ],
+  "annotations": [
+    {
+      "id": 1,
+      "image_id": 1,
+      "category_id": 1,
+      "bbox": [
+        1822.0,
+        54.0,
+        46.0,
+        35.0
+      ],
+      "area": 1610.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 2,
+      "image_id": 1,
+      "category_id": 2,
+      "bbox": [
+        126.0,
+        976.0,
+        50.0,
+        46.0
+      ],
+      "area": 2300.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 3,
+      "image_id": 1,
+      "category_id": 3,
+      "bbox": [
+        168.0,
+        38.0,
+        44.0,
+        48.0
+      ],
+      "area": 2112.0,
+      "iscrowd": 0
+    }
+  ],
+  "categories": [
+    {
+      "id": 1,
+      "name": "hud_bag_icon",
+      "supercategory": ""
+    },
+    {
+      "id": 2,
+      "name": "hud_camera_icon",
+      "supercategory": ""
+    },
+    {
+      "id": 3,
+      "name": "hud_guide_icon",
+      "supercategory": ""
+    }
+  ]
+}

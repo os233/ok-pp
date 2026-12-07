@@ -5,16 +5,19 @@
 2. 否则按全局「启动方式」配置自动识别渠道，通过 ``googleplaygames://`` 协议或官方启动器唤起 ``HYP.exe``；
 3. 使用独立 ``PrintWindow`` 后台截取启动器画面并调用 OCR 识别右下角「开始游戏 / 更新 / 运行中」，
    直接向 CEF 渲染子窗口发送零抢焦后台点击（全程不劫持 ``DeviceManager``，杜绝启动器退出引发 ``Game Exited`` 误报）；
-4. 待 ``PetitPlanet.exe`` 主窗口稳定后，通过标准设备刷新绑定游戏捕获并通知界面点亮已连接状态。
+4. 待 ``PetitPlanet.exe`` 主窗口稳定后，通过标准设备刷新绑定游戏捕获并通知界面点亮已连接状态；
+5. 若启用「启动后自动进入游戏」，经统一后台接口自动推进标题进入、处理安全弹窗与热更新顺延，
+   以多角落大世界 HUD 模板确认进游完成，并在断连或暂停恢复异常时快速中止或自动重启拉起。
 """
 
 from __future__ import annotations
 
 import os
 import re
-from typing import Any
+from typing import Any, NoReturn
 
 import psutil
+import pywintypes
 import win32con
 import win32gui
 import win32process
@@ -40,6 +43,74 @@ _START_CLICK_COOLDOWN_S = 10.0
 _UPDATE_CLICK_COOLDOWN_S = 15.0
 _UPDATE_MAX_EXTENSION_S = 900.0
 _REFRESH_RETRY_INTERVAL_S = 2.0
+_ENTER_CLICK_COOLDOWN_S = 3.0
+_POPUP_CLICK_COOLDOWN_S = 2.5
+_GAME_DISCONNECT_ABORT_SECONDS = 3.0
+_WORLD_HUD_STREAK_REQUIRED = 2
+_WORLD_HUD_THRESHOLD = 0.78
+
+WORLD_HUD_FEATURES: tuple[str, ...] = (
+    "hud_bag_icon",
+    "hud_camera_icon",
+    "hud_guide_icon",
+)
+
+# 游戏内阶段文本识别规则（按阻断提示 -> 热更新 -> 标题进入 -> 弹窗确认顺序判定）
+_INGAME_GP_EXIT_RE = re.compile(r"(即将退出游戏|从\s*google\s*play\s*games\s*打开)", re.IGNORECASE)
+_INGAME_LOGIN_BLOCKED_RE = re.compile(
+    r"(扫码登录|掃碼登錄|请先登录|請先登錄|手机号登录|手機號登錄|邮箱登录|郵箱登錄|账号密码|帳號密碼|"
+    r"验证码|驗證碼|安全验证|安全驗證|人机验证|人機驗證|captcha|verify\s*you\s*are\s*human|scan.*qr)",
+    re.IGNORECASE,
+)
+_INGAME_UPDATING_RE = re.compile(
+    r"(下载资源|下載資源|正在下载|正在下載|文件下载|文件下載|下载中|下載中|热更新|熱更新|资源更新|資源更新|"
+    r"更新中|资源校验|資源校驗|校验资源|校驗資源|文件校验|文件校驗|校验中|校驗中|解压中|解壓中|文件解压|文件解壓|"
+    r"编译着色器|編譯著色器|downloading|updating|verifying|extracting|compiling\s*shaders?)",
+    re.IGNORECASE,
+)
+_INGAME_ENTER_RE = re.compile(
+    r"^(?:开始游戏|開始遊戲|进入游戏|進入遊戲|点击进入|點擊進入|点击任意位置进入|點擊任意位置進入|"
+    r"tap\s*to\s*enter|start\s*game|enter\s*game)$",
+    re.IGNORECASE,
+)
+_INGAME_DANGEROUS_CONTEXT_RE = re.compile(
+    r"(退出|注销|註銷|登出|删除|刪除|放弃|放棄|离开|離開|解除绑定|解除綁定|其他设备|其他設備|顶号|頂號|"
+    r"exit|quit|logout|sign\s*out|delete|unbind|logged\s*in\s*elsewhere)",
+    re.IGNORECASE,
+)
+_INGAME_POPUP_CONFIRM_RE = re.compile(
+    r"^(?:确定|確定|确认|確認|领取|領取|全部领取|全部領取|我知道了|知道了|跳过|跳過|重试|重試|"
+    r"重新连接|重新連接|ok|confirm|claim|skip|retry)$",
+    re.IGNORECASE,
+)
+
+
+def _clean_ingame_text(text: str) -> str:
+    return re.sub(r"[\s·•●◦▪◆✦]+", " ", (text or "").strip()).strip()
+
+
+def is_dangerous_ingame_context(text: str) -> bool:
+    """判定游戏内弹窗文本是否包含退出、注销、删除或顶号等高风险语义。"""
+    cleaned = _clean_ingame_text(text)
+    return bool(cleaned and _INGAME_DANGEROUS_CONTEXT_RE.search(cleaned))
+
+
+def classify_ingame_text(text: str) -> str | None:
+    """将游戏内画面 OCR 文本分类为进游状态动作，屏蔽含危险退出/取消词的误点文本。"""
+    cleaned = _clean_ingame_text(text)
+    if not cleaned:
+        return None
+    if _INGAME_GP_EXIT_RE.search(cleaned):
+        return "google_play_exit"
+    if _INGAME_LOGIN_BLOCKED_RE.search(cleaned):
+        return "login_required"
+    if _INGAME_UPDATING_RE.search(cleaned):
+        return "updating"
+    if _INGAME_ENTER_RE.match(cleaned):
+        return "enter"
+    if not _INGAME_DANGEROUS_CONTEXT_RE.search(cleaned) and _INGAME_POPUP_CONFIRM_RE.match(cleaned):
+        return "popup_confirm"
+    return None
 
 
 def classify_launcher_button(text: str) -> str | None:
@@ -132,7 +203,10 @@ def _find_matching_window(
             pass
         return True
 
-    win32gui.EnumWindows(_visit, 0)
+    try:
+        win32gui.EnumWindows(_visit, 0)
+    except (pywintypes.error, OSError):
+        pass
     return max(candidates, key=lambda item: (item[0], item[1]))[2] if candidates else None
 
 
@@ -142,10 +216,22 @@ class LauncherTask(BasePPTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = "启动游戏"
-        self.description = "自动识别 Google Play 或官方启动器并启动《星布谷地》"
+        self.description = "自动识别启动器启动《星布谷地》并自动进入游戏主界面"
         self.icon = FluentIcon.PLAY
         # 设为前置自动启动任务：当 start_exe=False 时，启动任意业务任务前都会先自动执行本任务
         self.enable_after_start = True
+        self.default_config.update(
+            {
+                "启动后自动进入游戏": True,
+                "进入游戏超时(秒)": 180,
+            }
+        )
+        self.config_description.update(
+            {
+                "启动后自动进入游戏": "窗口就绪后自动点击标题画面、处理弹窗并等待进入游戏大世界",
+                "进入游戏超时(秒)": "等待从标题画面进入游戏主界面的超时上限（更新或加载期间自动顺延）",
+            }
+        )
 
     def post_init(self) -> None:
         super().post_init()
@@ -241,9 +327,32 @@ class LauncherTask(BasePPTask):
                 return
         self._recover_oversized_window()
 
+    def _abort_task(self, stage: str, message: str, *, cause: BaseException | None = None) -> NoReturn:
+        """记录明确错误日志与界面阶段信息后再中止任务，避免 TaskExecutor 吞掉失败原因。"""
+        self.info_set("当前阶段", stage)
+        log_err = getattr(self, "log_error", None)
+        if callable(log_err):
+            try:
+                log_err(message)
+            except Exception:
+                self.log_info(message)
+        else:
+            self.log_info(message)
+        if cause is not None:
+            raise TaskDisabledException(message) from cause
+        raise TaskDisabledException(message)
+
     # ==================== 主执行流程 ====================
 
     def run(self) -> bool:
+        for attempt in range(2):
+            if self._run_once():
+                return True
+            if attempt == 0:
+                self.log_info("检测到暂停恢复后游戏窗口或子会话已断开，重新执行启动流程")
+        self._abort_task("游戏已断开", "重新拉起《星布谷地》后游戏窗口仍已断开，请检查启动器或子会话状态")
+
+    def _run_once(self) -> bool:
         dm = self._device_manager()
         # 模式 A（宿主控 ChildSession）：经子会话 Agent 全自动完成启动器/游戏拉起与接管
         if dm is not None and callable(getattr(dm, "uses_child_session", None)) and dm.uses_child_session():
@@ -253,20 +362,26 @@ class LauncherTask(BasePPTask):
         if self._find_game_window() is not None:
             self.log_info("检测到《星布谷地》已在运行，直接绑定游戏窗口")
             self._attach_game_capture(timeout=20.0, require_stable=False)
-            return True
+            return self._maybe_enter_game()
 
         resolved_mode, target, timeout = self._launch_target_from_config()
         if not target:
-            raise TaskDisabledException("未能自动找到星布谷地客户端或启动器，请先手动打开一次游戏或配置启动方式")
+            self._abort_task(
+                "未找到启动目标",
+                "未能自动找到星布谷地客户端或启动器，请先手动打开一次游戏或配置启动方式",
+            )
 
         self.info_set("启动模式", resolved_mode)
         self.log_info(f"开始拉起游戏（模式={resolved_mode}）")
         if not execute(target):
-            raise TaskDisabledException(f"无法执行启动目标（模式={resolved_mode}），请检查游戏与启动器安装状态")
+            self._abort_task(
+                "拉起启动器失败",
+                f"无法执行启动目标（模式={resolved_mode}），请检查游戏与启动器安装状态",
+            )
 
         if resolved_mode == "direct":
             self._attach_game_capture(timeout=timeout, require_stable=True)
-            return True
+            return self._maybe_enter_game()
 
         # 启动器模式（google_play / launcher）：独立后台截帧识别并点击「开始游戏」
         launcher_win = self._wait_for_launcher_or_game(timeout=min(90.0, timeout))
@@ -274,7 +389,7 @@ class LauncherTask(BasePPTask):
             self._drive_launcher_to_start_game(launcher_win, timeout=timeout)
 
         self._attach_game_capture(timeout=timeout, require_stable=True)
-        return True
+        return self._maybe_enter_game()
 
     def _wait_for_launcher_or_game(self, *, timeout: float) -> dict[str, Any] | None:
         """等待星布谷地启动器窗口出现；若游戏窗口提前直接出现则返回 ``None``。"""
@@ -294,7 +409,10 @@ class LauncherTask(BasePPTask):
                 )
                 return launcher_win
             self._pause_aware_wait(0.5)
-        raise TaskDisabledException("等待星布谷地启动器窗口超时，请检查 Google Play Games 或启动器是否正常弹出")
+        self._abort_task(
+            "等待启动器超时",
+            "等待星布谷地启动器窗口超时，请检查 Google Play Games 或启动器是否正常弹出",
+        )
 
     def _drive_launcher_to_start_game(self, launcher_win: dict[str, Any], *, timeout: float) -> None:
         """独立抓取启动器画面，通过 OCR 识别并后台点击「开始游戏 / 更新」。
@@ -376,7 +494,7 @@ class LauncherTask(BasePPTask):
 
             self._pause_aware_wait(0.6)
 
-        raise TaskDisabledException("等待启动器拉起《星布谷地》超时，请检查启动器登录或更新提示")
+        self._abort_task("等待启动器超时", "等待启动器拉起《星布谷地》超时，请检查启动器登录或更新提示")
 
     def _click_launcher_box(
         self,
@@ -437,7 +555,7 @@ class LauncherTask(BasePPTask):
         """等待游戏主窗口稳定，通过标准设备刷新绑定 ``PetitPlanet.exe`` 并刷新 UI 连接状态。"""
         dm = self._device_manager()
         if dm is None:
-            raise TaskDisabledException("DeviceManager 未就绪，无法绑定游戏窗口")
+            self._abort_task("绑定失败", "DeviceManager 未就绪，无法绑定游戏窗口")
 
         self.info_set("当前阶段", "等待游戏主窗口就绪")
         self._recover_oversized_window()
@@ -462,7 +580,7 @@ class LauncherTask(BasePPTask):
                 break
             self._pause_aware_wait(0.3)
         else:
-            raise TaskDisabledException("等待《星布谷地》游戏窗口就绪超时")
+            self._abort_task("等待游戏超时", "等待《星布谷地》游戏窗口就绪超时")
 
         # 游戏启动前若曾从 WGC 临时回退到 BitBlt，在窗口稳定后触发一次标准刷新升回 WGC
         if self._needs_capture_upgrade(dm):
@@ -480,7 +598,7 @@ class LauncherTask(BasePPTask):
                 last_refresh_at = now
             self._pause_aware_wait(0.25)
         else:
-            raise TaskDisabledException("绑定《星布谷地》游戏窗口捕获失败，请检查权限或窗口状态")
+            self._abort_task("绑定失败", "绑定《星布谷地》游戏窗口捕获失败，请检查权限或窗口状态")
 
         if self.runtime_mode == "child_session_internal":
             hwnd_win = getattr(dm, "hwnd_window", None)
@@ -494,7 +612,7 @@ class LauncherTask(BasePPTask):
             if hasattr(start_controller, "check_resolution"):
                 err = start_controller.check_resolution()
                 if err:
-                    raise TaskDisabledException(f"游戏窗口分辨率不符合要求: {err}")
+                    self._abort_task("分辨率异常", f"游戏窗口分辨率不符合要求: {err}")
 
         assert game_win is not None
         self._sync_connected_device_ui(dm, game_win)
@@ -531,22 +649,25 @@ class LauncherTask(BasePPTask):
             communicate.child_session_connect.emit()
             exit_event = getattr(getattr(self, "executor", None), "exit_event", None)
             if not client.wait_until_reachable(timeout, exit_event):
-                raise TaskDisabledException("子会话代理未就绪，请先在「子会话」页签点击启动并完成登录")
+                self._abort_task("子会话未就绪", "子会话代理未就绪，请先在「子会话」页签点击启动并完成登录")
 
         game_spec = self._agent_game_window_spec()
         try:
             client.call("configure", window=game_spec)
             info = client.call("window_info")
         except AgentError as exc:
-            raise TaskDisabledException(f"与子会话代理通信失败: {exc}") from exc
+            self._abort_task("子会话通信失败", f"与子会话代理通信失败: {exc}", cause=exc)
 
         if info.get("exists"):
             self.log_info("检测到子会话内《星布谷地》已在运行，直接绑定游戏窗口")
             self._attach_child_session_game(dm, client, timeout=20.0, require_stable=False)
-            return True
+            return self._maybe_enter_game()
 
         if not target:
-            raise TaskDisabledException("未能自动找到星布谷地客户端或启动器，请先检查安装状态或配置启动方式")
+            self._abort_task(
+                "未找到启动目标",
+                "未能自动找到星布谷地客户端或启动器，请先检查安装状态或配置启动方式",
+            )
 
         self.info_set("启动模式", resolved_mode)
         self.log_info(f"在子会话中拉起游戏（模式={resolved_mode}）")
@@ -556,13 +677,13 @@ class LauncherTask(BasePPTask):
         try:
             client.call("launch", **launch_kwargs)
         except AgentError as exc:
-            raise TaskDisabledException(f"子会话中执行启动目标失败: {exc}") from exc
+            self._abort_task("拉起启动器失败", f"子会话中执行启动目标失败: {exc}", cause=exc)
 
         if resolved_mode in ("google_play", "launcher"):
             self._drive_child_session_launcher(client, timeout=timeout)
 
         self._attach_child_session_game(dm, client, timeout=timeout, require_stable=True)
-        return True
+        return self._maybe_enter_game()
 
     def _drive_child_session_launcher(self, client: Any, *, timeout: float) -> None:
         """在子会话中临时追踪启动器窗口，通过 OCR 与子会话内真实点击完成「开始游戏 / 更新」。"""
@@ -571,10 +692,21 @@ class LauncherTask(BasePPTask):
             client.call("configure", window=self._agent_launcher_window_spec())
             self.info_set("当前阶段", "等待子会话启动器窗口")
             launcher_ready = False
+            agent_lost_since: float | None = None
             for _ in self.loop(time_out=min(90.0, timeout), yield_frame=False, raise_if_time_out=False, interval=0.0):
                 if self._agent_has_game_window(client):
                     return
-                info = client.try_call("window_info") or {}
+                raw_info = client.try_call("window_info")
+                if raw_info is None:
+                    now = self.active_time()
+                    if agent_lost_since is None:
+                        agent_lost_since = now
+                    elif now - agent_lost_since >= _GAME_DISCONNECT_ABORT_SECONDS and client.try_call("ping") is None:
+                        self._abort_task("子会话已断开", "子会话代理已断开，请先启动子会话后重试")
+                    self._pause_aware_wait(0.5)
+                    continue
+                agent_lost_since = None
+                info = raw_info or {}
                 if info.get("exists") and int(info.get("width") or 0) >= _MIN_USABLE_WINDOW_SIZE[0]:
                     launcher_ready = True
                     self.log_info(
@@ -583,11 +715,12 @@ class LauncherTask(BasePPTask):
                     break
                 self._pause_aware_wait(0.5)
             if not launcher_ready:
-                raise TaskDisabledException("等待子会话启动器窗口超时，请检查 Google Play Games 或启动器状态")
+                self._abort_task("等待启动器超时", "等待子会话启动器窗口超时，请检查 Google Play Games 或启动器状态")
 
             self.info_set("当前阶段", "接管子会话启动器并点击开始游戏")
             last_click_at = {"start": -float("inf"), "update": -float("inf")}
             clicked_start = False
+            agent_lost_since = None
             start_at = self.active_time()
             deadline = start_at + timeout
             max_deadline = start_at + max(timeout, _UPDATE_MAX_EXTENSION_S)
@@ -597,7 +730,17 @@ class LauncherTask(BasePPTask):
                     self.log_info("检测到子会话内《星布谷地》游戏窗口已启动")
                     return
 
-                info = client.try_call("window_info") or {}
+                raw_info = client.try_call("window_info")
+                if raw_info is None:
+                    now = self.active_time()
+                    if agent_lost_since is None:
+                        agent_lost_since = now
+                    elif now - agent_lost_since >= _GAME_DISCONNECT_ABORT_SECONDS and client.try_call("ping") is None:
+                        self._abort_task("子会话已断开", "子会话代理已断开，请先启动子会话后重试")
+                    self._pause_aware_wait(0.5)
+                    continue
+                agent_lost_since = None
+                info = raw_info or {}
                 if not info.get("exists"):
                     if clicked_start:
                         self.log_info("子会话启动器已收起，等待游戏主窗口出现")
@@ -646,7 +789,11 @@ class LauncherTask(BasePPTask):
                 cw = int(info.get("width") or frame.shape[1])
                 ch = int(info.get("height") or frame.shape[0])
                 fh, fw = frame.shape[:2]
-                bx, by = box.center() if callable(getattr(box, "center", None)) else (box.x + box.width * 0.5, box.y + box.height * 0.5)
+                if callable(getattr(box, "center", None)):
+                    bx, by = box.center()
+                else:
+                    bx = box.x + box.width * 0.5
+                    by = box.y + box.height * 0.5
                 cx = round(bx * cw / fw) if fw > 0 else round(bx)
                 cy = round(by * ch / fh) if fh > 0 else round(by)
 
@@ -671,7 +818,7 @@ class LauncherTask(BasePPTask):
 
                 self._pause_aware_wait(0.6)
 
-            raise TaskDisabledException("等待子会话启动器拉起《星布谷地》超时")
+            self._abort_task("等待启动器超时", "等待子会话启动器拉起《星布谷地》超时")
         finally:
             # 无论成功或失败，始终把子会话 Agent 恢复追踪游戏主窗口
             client.try_call("configure", window=game_spec)
@@ -681,9 +828,22 @@ class LauncherTask(BasePPTask):
         self.info_set("当前阶段", "等待子会话游戏主窗口就绪")
         stable_size: tuple[int, int] | None = None
         stable_since: float | None = None
+        agent_lost_since: float | None = None
         last_info: dict[str, Any] = {}
         for _ in self.loop(time_out=timeout, yield_frame=False, raise_if_time_out=False, interval=0.0):
-            info = client.try_call("window_info") or {}
+            raw_info = client.try_call("window_info")
+            if raw_info is None:
+                stable_size = None
+                stable_since = None
+                now = self.active_time()
+                if agent_lost_since is None:
+                    agent_lost_since = now
+                elif now - agent_lost_since >= _GAME_DISCONNECT_ABORT_SECONDS and client.try_call("ping") is None:
+                    self._abort_task("子会话已断开", "子会话代理已断开，请先启动子会话后重试")
+                self._pause_aware_wait(0.3)
+                continue
+            agent_lost_since = None
+            info = raw_info or {}
             w, h = int(info.get("width") or 0), int(info.get("height") or 0)
             if not info.get("exists") or w < _MIN_USABLE_WINDOW_SIZE[0] or h < _MIN_USABLE_WINDOW_SIZE[1]:
                 stable_size = None
@@ -701,7 +861,7 @@ class LauncherTask(BasePPTask):
                 break
             self._pause_aware_wait(0.3)
         else:
-            raise TaskDisabledException("等待子会话内《星布谷地》游戏窗口就绪超时")
+            self._abort_task("等待游戏超时", "等待子会话内《星布谷地》游戏窗口就绪超时")
 
         last_refresh_at = -float("inf")
         for _ in self.loop(time_out=20.0, yield_frame=False, raise_if_time_out=False, interval=0.0):
@@ -716,7 +876,7 @@ class LauncherTask(BasePPTask):
                 last_refresh_at = now
             self._pause_aware_wait(0.25)
         else:
-            raise TaskDisabledException("绑定子会话《星布谷地》游戏捕获失败")
+            self._abort_task("绑定失败", "绑定子会话《星布谷地》游戏捕获失败")
 
         client.try_call("front")
         if self.runtime_mode == "child_session_internal":
@@ -728,7 +888,7 @@ class LauncherTask(BasePPTask):
         if start_controller is not None and hasattr(start_controller, "check_resolution"):
             err = start_controller.check_resolution()
             if err:
-                raise TaskDisabledException(f"子会话游戏窗口分辨率不符合要求: {err}")
+                self._abort_task("分辨率异常", f"子会话游戏窗口分辨率不符合要求: {err}")
 
         self._sync_connected_device_ui(
             dm,
@@ -736,3 +896,171 @@ class LauncherTask(BasePPTask):
         )
         self.info_set("当前阶段", "游戏已就绪")
         self.log_info("子会话内《星布谷地》游戏窗口已成功绑定并就绪")
+
+    # ==================== 启动后自动进入游戏大世界 ====================
+
+    def _enter_game_timeout(self) -> float:
+        cfg = getattr(self, "config", None) or {}
+        try:
+            timeout = float(cfg.get("进入游戏超时(秒)", 180) or 180)
+        except (TypeError, ValueError):
+            timeout = 180.0
+        return max(30.0, timeout)
+
+    def _maybe_enter_game(self) -> bool:
+        cfg = getattr(self, "config", None) or {}
+        if not cfg.get("启动后自动进入游戏", True):
+            return True
+        return self._enter_game(timeout=self._enter_game_timeout())
+
+    def _is_game_window_alive(self) -> bool:
+        """检查目标游戏窗口（或子会话内游戏窗口）当前是否仍存活，避免断连后死等进游超时。"""
+        dm = self._device_manager()
+        if dm is not None and callable(getattr(dm, "uses_child_session", None)) and dm.uses_child_session():
+            try:
+                client = dm.child_session_client()
+                info = client.try_call("window_info") if client is not None else None
+            except Exception:
+                return False
+            return bool(isinstance(info, dict) and info.get("exists"))
+        return self._find_game_window() is not None
+
+    def _is_in_game_world(self, frame: Any = None) -> bool:
+        """通过多个独立角落的常驻大世界 HUD 模板特征判定当前是否已进入游戏主世界。"""
+        if frame is None:
+            frame = self.next_frame()
+        if frame is None:
+            return False
+        hits = 0
+        for feature_name in WORLD_HUD_FEATURES:
+            if self.find_one(feature_name, frame=frame, threshold=_WORLD_HUD_THRESHOLD) is not None:
+                hits += 1
+                if hits >= 2:
+                    return True
+        return False
+
+    def _enter_game(self, *, timeout: float) -> bool:
+        """经统一 BasePPTask 后台接口推进标题画面、弹窗与加载，直至稳定进入大世界 HUD。
+
+        返回 ``True`` 表示已进入大世界；若在暂停恢复后发现游戏窗口已断开则返回 ``False``，
+        交由上层重新执行拉起流程。未暂停期间持续断连则直接抛出 ``TaskDisabledException`` 结束任务。
+        """
+        self.info_set("当前阶段", "等待进入游戏")
+        start_at = self.active_time()
+        deadline = start_at + max(1.0, float(timeout))
+        max_deadline = start_at + max(float(timeout), _UPDATE_MAX_EXTENSION_S)
+        world_streak = 0
+        disconnected_since: float | None = None
+        seen_pause_start = getattr(getattr(self, "executor", None), "pause_start", None)
+        seen_task_paused_total = float(getattr(self, "_active_time_paused_total", 0.0))
+        last_click_at = {"enter": -float("inf"), "popup_confirm": -float("inf")}
+
+        for frame in self.loop(time_out=max_deadline - start_at, yield_frame=True, raise_if_time_out=False):
+            now = self.active_time()
+            if now >= deadline:
+                break
+            cur_pause_start = getattr(getattr(self, "executor", None), "pause_start", None)
+            cur_task_paused_total = float(getattr(self, "_active_time_paused_total", 0.0))
+            resumed_from_pause = (
+                (cur_pause_start is not None and cur_pause_start != seen_pause_start)
+                or cur_task_paused_total != seen_task_paused_total
+            )
+            if frame is None:
+                alive = self._is_game_window_alive()
+                now = self.active_time()
+                if alive:
+                    disconnected_since = None
+                    if resumed_from_pause:
+                        seen_pause_start = cur_pause_start
+                        seen_task_paused_total = cur_task_paused_total
+                    # 不经 TaskExecutor.sleep()，避免 Pynput/PyDirect 在失焦或断连时死等 should_capture()
+                    self._pause_aware_wait(0.3)
+                    continue
+                if resumed_from_pause:
+                    self.info_set("当前阶段", "游戏已断开，准备重新启动")
+                    return False
+                if disconnected_since is None:
+                    disconnected_since = now
+                elif now - disconnected_since >= _GAME_DISCONNECT_ABORT_SECONDS:
+                    self._abort_task("游戏已断开", "《星布谷地》游戏窗口或子会话已断开，请重新点击启动游戏")
+                self._pause_aware_wait(0.3)
+                continue
+
+            disconnected_since = None
+            if resumed_from_pause:
+                seen_pause_start = cur_pause_start
+                seen_task_paused_total = cur_task_paused_total
+
+            if self._is_in_game_world(frame):
+                world_streak += 1
+                if world_streak >= _WORLD_HUD_STREAK_REQUIRED:
+                    self.info_set("当前阶段", "已进入游戏")
+                    self.log_info("《星布谷地》已成功进入游戏大世界")
+                    return True
+                self.sleep(0.35)
+                continue
+
+            world_streak = 0
+
+            # 1. 先检查中央至底部状态栏区域的阻断提示、热更新（如 y≈0.88~0.93「文件下载中」）与高风险弹窗上下文
+            popup_boxes = (
+                self.ocr(0.18, 0.22, 0.82, 0.95, frame=frame, name="ingame_popup_roi", log=False) or []
+            )
+            confirm_box: Any = None
+            updating_detected = False
+            dangerous_context = False
+            for box in popup_boxes:
+                text = getattr(box, "name", "")
+                action = classify_ingame_text(text)
+                if action == "google_play_exit":
+                    self._abort_task(
+                        "渠道校验提示",
+                        "检测到 Google Play 渠道直起退出提示，请确认「启动方式」使用 Google Play 或自动识别",
+                    )
+                if action == "login_required":
+                    self._abort_task("需要手动登录", "检测到账号登录或人机验证界面，请先手动完成登录后重试")
+                if action == "updating":
+                    updating_detected = True
+                elif is_dangerous_ingame_context(text):
+                    dangerous_context = True
+                elif action == "popup_confirm" and confirm_box is None:
+                    confirm_box = box
+
+            if updating_detected:
+                deadline = min(max_deadline, max(deadline, now + 60.0))
+                self.info_set("当前阶段", "游戏内资源更新中")
+                self.sleep(1.0)
+                continue
+
+            if dangerous_context:
+                self.info_set("当前阶段", "检测到风险弹窗，等待处理")
+                self.sleep(0.8)
+                continue
+
+            # 2. 底部中央标题/开门进入区域（覆盖「开始游戏」→「进入游戏」两段式流程）
+            enter_boxes = (
+                self.ocr(0.30, 0.72, 0.70, 0.92, frame=frame, name="ingame_enter_roi", log=False) or []
+            )
+            clicked = False
+            for box in enter_boxes:
+                if classify_ingame_text(getattr(box, "name", "")) == "enter":
+                    if now - last_click_at["enter"] >= _ENTER_CLICK_COOLDOWN_S:
+                        self.log_info(f"识别到进游入口「{getattr(box, 'name', '')}」，执行后台点击")
+                        self.click_box(box, down_time=0.05, after_sleep=0.5)
+                        last_click_at["enter"] = now
+                    else:
+                        self.sleep(0.4)
+                    clicked = True
+                    break
+            if clicked:
+                continue
+
+            if confirm_box is not None and now - last_click_at["popup_confirm"] >= _POPUP_CLICK_COOLDOWN_S:
+                self.log_info(f"识别到游戏内弹窗按钮「{getattr(confirm_box, 'name', '')}」，执行后台点击")
+                self.click_box(confirm_box, down_time=0.05, after_sleep=0.5)
+                last_click_at["popup_confirm"] = now
+                continue
+
+            self.sleep(0.5)
+
+        self._abort_task("进入游戏超时", "等待进入《星布谷地》游戏主界面超时，请检查游戏加载或登录状态")

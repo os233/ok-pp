@@ -12,9 +12,12 @@ import sys
 
 from ok.cli import main as ok_cli_main
 
+from src.core.ok_compat import apply_ok_script_patches
+
 
 def main(argv: list[str] | None = None) -> int:
     """以 Headless 模式启动 ``ok-pp`` 的 ok-script MCP Server。"""
+    apply_ok_script_patches(include_gui=False)
     extra = list(sys.argv[1:] if argv is None else argv)
     return int(ok_cli_main(["mcp", "--config", "src.config:config", *extra]))
 

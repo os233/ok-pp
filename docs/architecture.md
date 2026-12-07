@@ -18,21 +18,23 @@ ok-pp/
 │   ├── config.py                    # ok-script 全局声明式配置（窗口、ChildSession、OCR、模板、任务注册）
 │   ├── globals.py                   # 全局单例（游戏静态数据与运行期共享状态）
 │   ├── core/
-│   │   └── game_locator.py          # 游戏客户端、启动器与发行渠道（含 Google Play）动态发现
+│   │   ├── game_locator.py          # 游戏客户端、启动器与发行渠道（含 Google Play）动态发现
+│   │   ├── ok_compat.py             # ok-script 3.0.18 运行期兼容补丁（非阻塞状态探针、几何/弹窗/RDP 稳定性修复）
+│   │   └── startup_guard.py         # ChildSession 登录期自启防护（Run 策略 / Startup 目录 / 登录计划任务 + 崩溃自愈）
 │   ├── interaction/
 │   │   ├── window.py                # Per-Monitor DPI 坐标、窗口激活、用户活动礼让、工作区安全边界、底层 Win32 封装
 │   │   ├── mouse_blocker.py         # WH_MOUSE_LL 低级鼠标守卫（租约安全阀 + 物理位移累积回放）
 │   │   └── pp_interaction.py        # 非 ChildSession 下的 Unity 2022.3 后台交互实现
 │   └── tasks/
 │       ├── BasePPTask.py            # 所有业务任务统一基类（暂停感知 loop、三模式透明输入路由、游戏键位）
-│       ├── LauncherTask.py          # 前置启动器接管任务（Google Play 协议 / 官方启动器 OCR 后台启动与切回游戏）
+│       ├── LauncherTask.py          # 前置启动器接管任务（Google Play 协议 / 官方启动器 OCR 后台启动、绑定与自动进游）
 │       ├── DailyTask.py             # 一键日常编排任务
 │       └── AutoDialogTask.py        # 自动对话触发任务
 ├── ok_templates/                    # 源 16:9 完整截图与源 COCO 标注（兼作回归测试夹具）
 ├── assets/
 │   ├── templates/                   # Split 拆分导出的运行期模板 PNG（由 generate_templates 生成）
 │   └── coco_annotations.json        # 向后兼容的 COCO 元数据
-├── docs/                            # 正本技术文档
+├── docs/                            # 正本技术文档（含架构设计、后台契约、AI 自动化与上游框架问题分析）
 └── tests/                           # 零真实副作用的 pytest 单元测试套件
 ```
 
