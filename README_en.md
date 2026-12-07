@@ -2,6 +2,8 @@
 
 <img src="docs/banner.jpg" alt="ok-pp: automation script for Petit Planet" width="100%">
 
+# ok-pp — Petit Planet (星布谷地) Windows Background Automation Script
+
 [简体中文](README.md) · **English**
 
 <img src="https://img.shields.io/badge/status-scaffold-F5C842?style=flat-square&labelColor=5B8BA8" alt="status: scaffold">
@@ -12,14 +14,26 @@
 
 </div>
 
+**ok-pp** is a Windows desktop automation script and daily helper bot for HoYoverse's *Petit Planet* (《星布谷地》 / PP) global server, built on ok-script and OnnxOCR (OpenVINO). Using pure screen recognition and simulated mouse/keyboard input—with no memory reading, game file edits, or process injection—it supports unobtrusive background runs and Windows `ChildSession` isolation for game launching, auto-dialogue, and upcoming daily routines.
+
 > [!NOTE]
-> The scaffold is up: ok-script starts, and the task list shows "Launch Game", "Daily", and "Auto Dialogue". Game UI templates haven't been captured yet, so every daily step is currently logged as skipped.
+> **Current status (scaffold):** `ok-script` and the three-mode background interaction layer are up and running, and the task list includes "Launch Game", "Daily", and "Auto Dialogue". Game UI templates have not been captured yet, so every daily step is currently logged as skipped, and launcher / auto-dialogue calibration is still in progress.
+
+<!-- TODO: Add a GUI screenshot or background-run demo GIF here once ready: ![ok-pp GUI demo](docs/screenshot-main.png) -->
 
 ## What is this
 
 Screen recognition plus simulated mouse and keyboard, to handle the part of *Petit Planet* you repeat every day: empty the mailbox, tap the check-ins, collect Loomi Footprints, then sit on the shore and fish. No memory reading, no game file changes, no process injection.
 
-The global client uses a HoYoverse Account and has four servers: America, Asia, Europe, and TW/HK/MO. I play on Asia, so templates are built against the Asia Simplified Chinese UI first; other servers share the same UI and should work. The CN client 「露卡之心」 is a separate build and out of scope.
+The global client uses a HoYoverse Account and has four servers: America, Asia, Europe, and TW/HK/MO. I play on Asia, so templates are built against the Asia Simplified Chinese UI first (16:9 windowed mode); other global servers share the same UI and should work. The CN client 「露卡之心」 is a separate build and out of scope.
+
+### Implemented so far
+
+- **Three-mode background capture & input** — supports Windows `ChildSession` isolated runs (compatible with `ok-manager`) and standard desktop `WGC` + `PPInteraction` unobtrusive background input, verified on a live `PetitPlanet.exe` client.
+- **Multi-channel auto-launcher (pending full verification)** — detects Google Play Games on PC, the official launcher (`HYP.exe`), or direct client launch, with background OCR and focus-free CEF clicks.
+- **Auto-dialogue prototype (off by default)** — OCR-based top-right "Skip" detection, awaiting live 1920×1080 coordinate calibration.
+- **Daily task framework (waiting on templates)** — 6-step scheduler and gift-code deduplication in place for Mail, Event Check-in, Loomi Footprints, Encyclopedia, Galactic Bazaar social rewards, and Gift Codes.
+- **Developer & AI agent tooling** — includes `main_debug.py` and a headless MCP server entry (`start_mcp.py`).
 
 ## Features
 
