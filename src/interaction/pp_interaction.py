@@ -326,6 +326,7 @@ class PPInteraction(PostMessageInteraction):
         down_time: float = _MIN_CLICK_HOLD_S,
         move: bool = True,
         key: str = "left",
+        hold_alt: bool = False,
     ) -> None:
         """后台安全点击：唤醒 Unity -> 校验安全工作区 -> 借光标刷新悬停 -> 发送点击 -> 回放还原光标。"""
         with self._input_lock:
@@ -344,13 +345,22 @@ class PPInteraction(PostMessageInteraction):
                     return
                 # Unity New Input System 读取实时物理光标，必须借光标再发消息
                 with self._borrowed_cursor(abs_x, abs_y, block=True, restore=True):
-                    send_window_message(hwnd, win32con.WM_MOUSEMOVE, 0, lparam)
-                    time.sleep(_HOVER_SETTLE_S)
-                    send_window_message(hwnd, btn_down, btn_mk, lparam)
+                    if hold_alt:
+                        alt_lp = make_key_lparam(win32con.VK_MENU, is_up=False, alt_down=True)
+                        post_window_message(hwnd, win32con.WM_SYSKEYDOWN, win32con.VK_MENU, alt_lp)
+                        time.sleep(0.04)
                     try:
-                        time.sleep(hold)
+                        send_window_message(hwnd, win32con.WM_MOUSEMOVE, 0, lparam)
+                        time.sleep(_HOVER_SETTLE_S)
+                        send_window_message(hwnd, btn_down, btn_mk, lparam)
+                        try:
+                            time.sleep(hold)
+                        finally:
+                            send_window_message(hwnd, btn_up, 0, lparam)
                     finally:
-                        send_window_message(hwnd, btn_up, 0, lparam)
+                        if hold_alt:
+                            alt_up = make_key_lparam(win32con.VK_MENU, is_up=True, alt_down=False)
+                            post_window_message(hwnd, win32con.WM_SYSKEYUP, win32con.VK_MENU, alt_up)
             else:
                 # 无坐标 / move=False 场景（如后台钓鱼收线）：直接投递消息，不干扰物理鼠标
                 post_window_message(hwnd, win32con.WM_MOUSEMOVE, 0, lparam)
@@ -423,24 +433,46 @@ class PPInteraction(PostMessageInteraction):
         """后台滚轮：使用屏幕绝对坐标作为 WM_MOUSEWHEEL 的 LPARAM，并借光标刷新悬停。"""
         if not scroll_amount:
             return
+        sign = 1 if scroll_amount > 0 else -1
+        self.scroll_delta(x, y, dy=win32con.WHEEL_DELTA * sign, steps=abs(int(scroll_amount)), step_interval=0.025)
+
+    def scroll_delta(
+        self,
+        x: int,
+        y: int,
+        *,
+        dx: int = 0,
+        dy: int = -120,
+        steps: int = 1,
+        step_interval: float = 0.025,
+    ) -> bool:
+        """按指定滚轮增量与步数执行后台滚动，支持纵向与横向滚轮。"""
+        if not dx and not dy:
+            return True
         with self._input_lock:
             hwnd = self._target_hwnd()
             if not hwnd or not wake_background_window(hwnd):
-                return
+                return False
             _, _, abs_x, abs_y, client_lp = self._resolve_coords(x, y)
             if not self._point_allowed_for_borrow(hwnd, abs_x, abs_y):
-                return
+                return False
             screen_lp = make_lparam(abs_x, abs_y)
-            sign = 1 if scroll_amount > 0 else -1
-            wparam = win32api.MAKELONG(0, win32con.WHEEL_DELTA * sign)
+            repeat = max(1, min(16, int(steps or 1)))
+            gap = max(0.0, min(0.2, float(step_interval)))
+            wparam_y = win32api.MAKELONG(0, max(-32768, min(32767, int(dy)))) if dy else 0
+            wparam_x = win32api.MAKELONG(0, max(-32768, min(32767, int(dx)))) if dx else 0
 
             with self._borrowed_cursor(abs_x, abs_y, block=True, restore=True):
                 send_window_message(hwnd, win32con.WM_MOUSEMOVE, 0, client_lp)
                 time.sleep(0.04)
-                for i in range(abs(int(scroll_amount))):
-                    send_window_message(hwnd, win32con.WM_MOUSEWHEEL, wparam, screen_lp)
-                    if i + 1 < abs(int(scroll_amount)):
-                        time.sleep(0.025)
+                for idx in range(repeat):
+                    if dy:
+                        send_window_message(hwnd, win32con.WM_MOUSEWHEEL, wparam_y, screen_lp)
+                    if dx:
+                        send_window_message(hwnd, 0x020E, wparam_x, screen_lp)
+                    if idx + 1 < repeat and gap > 0:
+                        time.sleep(gap)
+            return True
 
     def swipe(
         self,

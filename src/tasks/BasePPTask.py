@@ -219,6 +219,296 @@ class BasePPTask(BaseTask):
 
         return False
 
+    # ==================== 跨三模式统一键鼠与 720p 坐标桥接 ====================
+
+    @staticmethod
+    def normalize_key_name(key: str | int) -> str:
+        """将虚拟键码或按键别名归一为三模式交互层通用键名。"""
+        if isinstance(key, int):
+            vk = int(key)
+            if 65 <= vk <= 90 or 48 <= vk <= 57:
+                return chr(vk).lower()
+            if 112 <= vk <= 135:
+                return f"f{vk - 111}"
+            vk_map = {
+                8: "backspace",
+                9: "tab",
+                13: "enter",
+                16: "lshift",
+                17: "lctrl",
+                18: "lalt",
+                27: "esc",
+                32: "space",
+                33: "pageup",
+                34: "pagedown",
+                35: "end",
+                36: "home",
+                37: "left",
+                38: "up",
+                39: "right",
+                40: "down",
+                45: "insert",
+                46: "delete",
+                160: "lshift",
+                161: "rshift",
+                162: "lctrl",
+                163: "rctrl",
+                164: "lalt",
+                165: "ralt",
+            }
+            return vk_map.get(vk, str(vk))
+        raw = str(key).strip().lower()
+        alias_map = {
+            "escape": "esc",
+            "return": "enter",
+            "ctrl": "lctrl",
+            "control": "lctrl",
+            "shift": "lshift",
+            "alt": "lalt",
+            "menu": "lalt",
+            "mouseleft": "left",
+            "mouseright": "right",
+            "mousemiddle": "middle",
+        }
+        return alias_map.get(raw, raw)
+
+    def send_raw_key(
+        self,
+        key: str | int,
+        *,
+        down_time: float = 0.05,
+        after_sleep: float = 0.0,
+        restore_focus: bool = True,
+        foreground: bool | None = None,
+    ) -> bool:
+        """直接按键名或 VK 码触发一次按键，自动兼容三种后台运行模式。"""
+        norm = self.normalize_key_name(key)
+        if norm in ("left", "right", "middle"):
+            return self.click_mouse_button(norm, down_time=down_time, after_sleep=after_sleep)
+        interaction = self._interaction()
+        if not self.is_child_session_mode and hasattr(interaction, "foreground_keyboard"):
+            ok = bool(
+                interaction.send_key(
+                    norm,
+                    down_time=down_time,
+                    foreground=foreground,
+                    restore_focus=restore_focus,
+                )
+            )
+            if ok and after_sleep > 0:
+                self.sleep(after_sleep)
+            return ok
+        self.send_key(norm, down_time=down_time, after_sleep=after_sleep)
+        return True
+
+    def key_down_action(
+        self,
+        key: str | int,
+        *,
+        foreground: bool | None = None,
+    ) -> bool:
+        """按下并保持指定键盘键或鼠标键，配套调用 ``key_up_action``。"""
+        norm = self.normalize_key_name(key)
+        if norm in ("left", "right", "middle"):
+            return self.mouse_down_action(key=norm, move=False)
+        interaction = self._interaction()
+        if interaction is None:
+            return False
+        if not self.is_child_session_mode and hasattr(interaction, "foreground_keyboard"):
+            return bool(interaction.send_key_down(norm, foreground=foreground))
+        self.send_key_down(norm)
+        return True
+
+    def key_up_action(
+        self,
+        key: str | int,
+        *,
+        foreground: bool | None = None,
+    ) -> bool:
+        """释放指定键盘键或鼠标键。"""
+        norm = self.normalize_key_name(key)
+        if norm in ("left", "right", "middle"):
+            return self.mouse_up_action(key=norm)
+        interaction = self._interaction()
+        if interaction is None:
+            return False
+        if not self.is_child_session_mode and hasattr(interaction, "foreground_keyboard"):
+            return bool(interaction.send_key_up(norm, foreground=foreground))
+        self.send_key_up(norm)
+        return True
+
+    def click_mouse_button(
+        self,
+        key: str = "left",
+        *,
+        down_time: float = 0.05,
+        after_sleep: float = 0.0,
+    ) -> bool:
+        """原地点击鼠标按键（不移动物理光标，用于 3D 场景动作如赶海/捕虫/抛竿收竿）。"""
+        interaction = self._interaction()
+        if interaction is None:
+            return False
+        if not self.is_child_session_mode and hasattr(interaction, "foreground_keyboard"):
+            interaction.click(-1, -1, down_time=down_time, move=False, key=key)
+        else:
+            interaction.click(-1, -1, down_time=down_time, key=key)
+        if after_sleep > 0:
+            self.sleep(after_sleep)
+        return True
+
+    def mouse_down_action(
+        self,
+        x: int = -1,
+        y: int = -1,
+        *,
+        key: str = "left",
+        move: bool = False,
+    ) -> bool:
+        """按下并保持鼠标按键（默认原地不移动光标，便于后台钓鱼收线）。"""
+        interaction = self._interaction()
+        if interaction is None:
+            return False
+        if not self.is_child_session_mode and hasattr(interaction, "foreground_keyboard"):
+            interaction.mouse_down(x, y, key=key, move=move)
+            return True
+        interaction.mouse_down(x, y, key=key)
+        return True
+
+    def mouse_up_action(self, *, key: str = "left") -> bool:
+        """释放鼠标按键。"""
+        interaction = self._interaction()
+        if interaction is None:
+            return False
+        interaction.mouse_up(key=key)
+        return True
+
+    def input_text_action(self, text: str) -> bool:
+        """向当前聚焦的游戏输入框投递文本（三模式兼容）。"""
+        interaction = self._interaction()
+        if interaction is None or not hasattr(interaction, "input_text"):
+            return False
+        interaction.input_text(str(text))
+        return True
+
+    def release_all_inputs(self) -> None:
+        """释放当前可能被交互层按住的所有键盘和鼠标按键，防止退出或异常时卡键。"""
+        interaction = self._interaction()
+        if interaction is not None and hasattr(interaction, "release_all"):
+            try:
+                interaction.release_all()
+            except Exception:
+                pass
+
+    def frame_size(self) -> tuple[int, int]:
+        """返回当前捕获画面的 ``(width, height)``，未捕获时回退为 ``(1920, 1080)``。"""
+        frame = getattr(self, "frame", None)
+        if frame is not None and hasattr(frame, "shape") and len(frame.shape) >= 2:
+            h, w = int(frame.shape[0]), int(frame.shape[1])
+            if w > 0 and h > 0:
+                return w, h
+        w = int(getattr(self, "width", 0) or 0)
+        h = int(getattr(self, "height", 0) or 0)
+        if w > 0 and h > 0:
+            return w, h
+        return (1920, 1080)
+
+    def scale_720p_to_client(self, x720: float, y720: float) -> tuple[int, int]:
+        """将 1280×720 归一化坐标映射到当前捕获客户区像素坐标。"""
+        cw, ch = self.frame_size()
+        x = max(0, min(cw - 1, round(float(x720) * cw / 1280.0)))
+        y = max(0, min(ch - 1, round(float(y720) * ch / 720.0)))
+        return int(x), int(y)
+
+    def click_720p(
+        self,
+        x720: float,
+        y720: float,
+        *,
+        down_time: float = 0.04,
+        after_sleep: float = 0.0,
+        hold_alt: bool = False,
+        key: str = "left",
+    ) -> bool:
+        """按 1280×720 参考坐标执行三模式透明点击。"""
+        cx, cy = self.scale_720p_to_client(x720, y720)
+        interaction = self._interaction()
+        if interaction is None:
+            return False
+        if not self.is_child_session_mode and hasattr(interaction, "foreground_keyboard"):
+            interaction.click(cx, cy, down_time=down_time, move=True, key=key, hold_alt=hold_alt)
+        elif hold_alt:
+            self.key_down_action("lalt")
+            try:
+                self.sleep(0.06)
+                interaction.click(cx, cy, down_time=down_time, key=key)
+                self.sleep(0.03)
+            finally:
+                self.key_up_action("lalt")
+        else:
+            interaction.click(cx, cy, down_time=down_time, key=key)
+        if after_sleep > 0:
+            self.sleep(after_sleep)
+        return True
+
+    def scroll_720p(
+        self,
+        x720: float,
+        y720: float,
+        *,
+        dx: int = 0,
+        dy: int = -120,
+        steps: int = 1,
+        step_interval: float = 0.025,
+        after_sleep: float = 0.0,
+    ) -> bool:
+        """按 1280×720 参考坐标执行三模式透明滚轮滚动。"""
+        cx, cy = self.scale_720p_to_client(x720, y720)
+        interaction = self._interaction()
+        if interaction is None:
+            return False
+        if hasattr(interaction, "scroll_delta"):
+            ok = bool(
+                interaction.scroll_delta(
+                    cx,
+                    cy,
+                    dx=dx,
+                    dy=dy,
+                    steps=steps,
+                    step_interval=step_interval,
+                )
+            )
+        else:
+            notches = max(1, int(round(abs(dy) / 120.0))) * max(1, int(steps))
+            amount = notches if dy >= 0 else -notches
+            interaction.scroll(cx, cy, amount)
+            ok = True
+        if ok and after_sleep > 0:
+            self.sleep(after_sleep)
+        return ok
+
+    def swipe_720p(
+        self,
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
+        *,
+        duration_ms: int = 180,
+        end_hold_ms: int = 250,
+        after_sleep: float = 0.0,
+    ) -> bool:
+        """按 1280×720 参考坐标执行三模式透明拖拽。"""
+        cx1, cy1 = self.scale_720p_to_client(x1, y1)
+        cx2, cy2 = self.scale_720p_to_client(x2, y2)
+        interaction = self._interaction()
+        if interaction is None:
+            return False
+        settle_s = max(0.0, float(end_hold_ms) / 1000.0)
+        interaction.swipe(cx1, cy1, cx2, cy2, int(max(80, duration_ms)), settle_time=settle_s)
+        if after_sleep > 0:
+            self.sleep(after_sleep)
+        return True
+
     def ensure_foreground(self) -> bool:
         """确保目标游戏窗口就绪可接收输入（ChildSession 宿主模式下仅置前子会话内窗口）。"""
         if self.runtime_mode == "child_session_host":

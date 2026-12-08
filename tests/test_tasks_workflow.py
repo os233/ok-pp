@@ -1,0 +1,242 @@
+"""业务任务核心流程与安全边界单元测试（全 mock 隔离，零真实窗口/键鼠/剪贴板副作用）。"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import numpy as np
+
+from src.tasks.AutoCookTask import run_auto_cook_loop
+from src.tasks.AutoDialogTask import AutoDialogTask
+from src.tasks.ClaimTasks import REDEEM_MODAL_TITLE_ROI, run_redeem_codes
+from src.tasks.CloseGameTask import CloseGameTask
+from src.tasks.ResidentAssistTask import ASSIST_ITEMS, ResidentAssistTask
+from src.vision.cooking_vision import (
+    CookStartButton,
+    HighQualityWarningHit,
+    IngredientSlotInspection,
+    SlotSafetyReport,
+)
+
+
+class _DummyRuntime:
+    """无副作用的轻量假 PPRuntime，用于精确断言点击、按键与文本输入顺序。"""
+
+    def __init__(self, *, is_child_session: bool = False) -> None:
+        self.stopped = False
+        self.is_child_session = is_child_session
+        self.task = SimpleNamespace(runtime_mode="child_session_host" if is_child_session else "desktop_bg")
+        self.clicks: list[tuple[int, int]] = []
+        self.keys: list[str] = []
+        self.typed_texts: list[str] = []
+        self.logs: list[str] = []
+        self.frame = np.full((720, 1280, 3), 120, dtype=np.uint8)
+        self._ocr_handler = None
+        self._find_text_handler = None
+        self._click_text_handler = None
+
+    def capture(self, *, stop_on_bad_frame: bool = False) -> np.ndarray:
+        return self.frame
+
+    def click(self, x: int, y: int, *, post_delay: float = 0.0, **kwargs) -> bool:
+        self.clicks.append((int(x), int(y)))
+        return True
+
+    def press_key(self, key: str, *, post_delay: float = 0.0, **kwargs) -> None:
+        self.keys.append(key)
+
+    def input_text(self, text: str) -> None:
+        self.typed_texts.append(text)
+
+    def sleep(self, seconds: float) -> None:
+        return None
+
+    def log(self, msg: str, *, detail: bool = False) -> None:
+        self.logs.append(msg)
+
+    def ocr(self, roi=None, frame=None):
+        if callable(self._ocr_handler):
+            return self._ocr_handler(roi, frame)
+        return []
+
+    def find_text(self, target, roi=None, frame=None, exact: bool = False):
+        if callable(self._find_text_handler):
+            return self._find_text_handler(target, roi, frame, exact)
+        return None
+
+    def wait_for_text(self, target, roi=None, timeout: float = 1.0, exact: bool = False):
+        return self.find_text(target, roi=roi, frame=self.frame, exact=exact)
+
+    def click_text(self, target, roi=None, post_delay: float = 0.0, exact: bool = False):
+        if callable(self._click_text_handler):
+            return self._click_text_handler(target, roi, post_delay, exact)
+        return None
+
+    def release(self) -> None:
+        return None
+
+
+def test_auto_cook_blocks_purple_slot_without_clicking_start():
+    """第一层防护：右侧槽位含紫色食材时必须直接拦截停机，绝不点击开始烹饪。"""
+    rt = _DummyRuntime()
+    vision = MagicMock()
+    vision.auto_cook_ready = True
+    vision.detect_high_quality_warning.return_value = None
+    vision.detect_cook_button.return_value = CookStartButton(
+        click_point=(1140, 668), box=(1030, 632, 230, 72), score=0.95, yellow_ratio=0.80, enabled=True
+    )
+    vision.inspect_slots.return_value = SlotSafetyReport(
+        slots=(
+            IngredientSlotInspection(
+                center=(1206, 260),
+                rim_score=0.90,
+                rarity="purple",
+                normal_ratio=0.05,
+                purple_ratio=0.82,
+                gold_ratio=0.0,
+            ),
+        ),
+        safe_normal_only=False,
+        blocked_reason="purple_slot",
+    )
+
+    res = run_auto_cook_loop(
+        rt,
+        vision,
+        max_rounds=5,
+        settle_sec=0.0,
+        double_check_sec=0.0,
+        poll_sec=0.0,
+        start_wait_sec=0.2,
+    )
+    assert res.succeeded is True
+    assert res.rounds == 0
+    assert res.stop_reason == "purple_slot"
+    assert rt.clicks == []
+
+
+def test_auto_cook_cancels_hq_warning_modal_immediately():
+    """第二层防护：检测到高品质食材确认弹窗时必须点击取消点并安全停机。"""
+    rt = _DummyRuntime()
+    vision = MagicMock()
+    vision.auto_cook_ready = True
+    # 第一次检测命中高品质弹窗，点完取消后二次复检返回 None（已关闭）
+    vision.detect_high_quality_warning.side_effect = [
+        HighQualityWarningHit(cancel_point=(531, 588), title_score=0.92, cancel_score=0.91, structural_match=False),
+        None,
+    ]
+
+    res = run_auto_cook_loop(rt, vision, max_rounds=5, settle_sec=0.0, double_check_sec=0.0, poll_sec=0.0)
+    assert res.succeeded is True
+    assert res.hq_cancels == 1
+    assert res.stop_reason == "hq_warning_modal"
+    assert rt.clicks == [(531, 588)]
+
+
+def test_redeem_codes_uses_input_text_in_child_session_without_touching_clipboard(tmp_path):
+    """宿主控 ChildSession 模式下兑换码必须走 input_text，严禁读写宿主机剪贴板。"""
+    rt = _DummyRuntime(is_child_session=True)
+    hit = SimpleNamespace(text="兑换成功，奖励已发至飞件箱", box=(500, 300, 200, 40))
+
+    def _find_text(target, roi=None, frame=None, exact=False):
+        if roi == REDEEM_MODAL_TITLE_ROI:
+            return hit
+        if isinstance(target, tuple) and "兑换提示" in target:
+            return hit
+        return None
+
+    rt._find_text_handler = _find_text
+    rt._ocr_handler = lambda roi, frame: [hit]
+
+    with (
+        patch("src.tasks.ClaimTasks._finish_phone_subpage", return_value=None),
+        patch("src.tasks.ClaimTasks._wait_redeem_submit_ready", return_value=True),
+        patch("src.tasks.ClaimTasks._set_clipboard_text") as mock_set_clip,
+        patch("src.tasks.ClaimTasks.load_done_redeem_codes", return_value=set()),
+        patch("src.tasks.ClaimTasks.mark_redeem_code_done") as mock_mark_done,
+    ):
+        ok = run_redeem_codes(rt, use_builtin=False, custom_codes_raw="PETITTEST2026")
+
+    assert ok is True
+    assert mock_set_clip.call_count == 0
+    assert rt.typed_texts == ["PETITTEST2026"]
+    mock_mark_done.assert_called_once_with("PETITTEST2026")
+
+
+def test_close_game_child_session_calls_agent_close_windows():
+    """ChildSession 宿主模式下关闭游戏必须经由子会话代理 RPC，不操作宿主机窗口。"""
+    task = CloseGameTask.__new__(CloseGameTask)
+    task.config = {"关闭方式": "正常关闭，超时强退（推荐）", "等待正常退出(秒)": 2}
+    task.log_info = MagicMock()
+    task.info_set = MagicMock()
+    task.loop = lambda **kwargs: iter([None])
+
+    client = MagicMock()
+    client.try_call.side_effect = [
+        {"ok": True},  # ping
+        {"exists": True},  # window_info before close
+        {"closed": 1},  # close_windows
+        {"exists": False},  # window_info after close
+    ]
+    dm = MagicMock()
+    dm.uses_child_session.return_value = True
+    dm.child_session_client.return_value = client
+    task._device_manager = lambda: dm
+
+    assert task.run() is True
+    called_cmds = [call.args[0] for call in client.try_call.call_args_list]
+    assert "close_windows" in called_cmds
+
+
+def test_close_game_desktop_refuses_non_target_window():
+    """桌面模式下若句柄类名或标题不是《星布谷地》，必须安全拒绝关闭，绝不发 WM_CLOSE。"""
+    task = CloseGameTask.__new__(CloseGameTask)
+    task.config = {"关闭方式": "正常关闭，超时强退（推荐）", "等待正常退出(秒)": 2}
+    task.log_info = MagicMock()
+    task.info_set = MagicMock()
+    task._device_manager = lambda: SimpleNamespace(uses_child_session=lambda: False)
+    task._hwnd_adapter = lambda: SimpleNamespace(hwnd=12345)
+
+    fake_user32 = MagicMock()
+    fake_user32.IsWindow.return_value = 1
+
+    def _get_class(hwnd, buf, n):
+        buf.value = "Notepad"
+        return len("Notepad")
+
+    def _get_title_len(hwnd):
+        return len("无标题 - 记事本")
+
+    def _get_title(hwnd, buf, n):
+        buf.value = "无标题 - 记事本"
+        return len("无标题 - 记事本")
+
+    fake_user32.GetClassNameW.side_effect = _get_class
+    fake_user32.GetWindowTextLengthW.side_effect = _get_title_len
+    fake_user32.GetWindowTextW.side_effect = _get_title
+    fake_kernel32 = MagicMock()
+
+    with patch("src.tasks.CloseGameTask.ctypes.WinDLL", side_effect=[fake_user32, fake_kernel32]):
+        assert task.run() is False
+    assert fake_user32.PostMessageW.call_count == 0
+
+
+def test_resident_assist_metadata_and_auto_dialog_yield():
+    """验证 11 项常驻辅助元数据完整性，以及启用常驻自动对话时旧版 AutoDialogTask 自动让位。"""
+    assert len(ASSIST_ITEMS) == 11
+    keys = [item.key for item in ASSIST_ITEMS]
+    assert len(set(keys)) == 11
+    assert "自动对话" in keys
+    assert "自动提竿" in keys
+
+    fake_resident = ResidentAssistTask.__new__(ResidentAssistTask)
+    fake_resident._enabled = True
+    fake_resident.config = {"自动对话": True}
+
+    legacy = AutoDialogTask.__new__(AutoDialogTask)
+    legacy._executor = SimpleNamespace(trigger_tasks=[fake_resident])
+    legacy.ocr = MagicMock()
+
+    assert legacy.run() is False
+    assert legacy.ocr.call_count == 0

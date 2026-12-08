@@ -217,6 +217,8 @@ class LauncherTask(BasePPTask):
         super().__init__(*args, **kwargs)
         self.name = "启动游戏"
         self.description = "自动识别启动器启动《星布谷地》并自动进入游戏主界面"
+        self.group_name = "游戏启停"
+        self.group_icon = FluentIcon.PLAY
         self.icon = FluentIcon.PLAY
         # 设为前置自动启动任务：当 start_exe=False 时，启动任意业务任务前都会先自动执行本任务
         self.enable_after_start = True

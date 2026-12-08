@@ -41,8 +41,55 @@ game_key_option = ConfigOption(
         "星海唤舟": "f3",
         "显示鼠标": "alt",
         "慢走": "lctrl",
+        "前进": "w",
+        "向左": "a",
+        "后退": "s",
+        "向右": "d",
+        "冲刺": "lshift",
+        "主动作": "left",
+        "聊天": "enter",
     },
     description="和游戏「设置 → 控制」保持一致，改过键位的话这里也要改",
+)
+
+assist_filter_option = ConfigOption(
+    "常驻辅助策略",
+    {
+        "自动对话推进键": "跟随交互键（默认 F）",
+        "自动对话选项策略": "自动选第一项（推荐）",
+        "避开友邻与功能菜单": True,
+        "对话选项排除关键词": "",
+        "常规拾取（[F] 拾取）": True,
+        "成熟作物采摘（[F] 采摘）": False,
+        "雪球拾取（[F] 拾取雪球）": False,
+        "拾取补充白名单": "",
+        "拾取排除黑名单": "",
+    },
+    description="控制常驻辅助中「自动对话」和「自动拾取」的推进键、选项保护与白/黑名单规则",
+    config_description={
+        "自动对话推进键": "自动对话翻页使用的按键；默认跟随游戏交互键（F），也可指定鼠标左键或空格",
+        "自动对话选项策略": "遇到分支选项时的处理方式：自动选第一项、仅选唯一选项或直接暂停",
+        "避开友邻与功能菜单": "开启后遇到送礼、换装、商店、传送、进食确认等菜单自动暂停等待手动操作",
+        "对话选项排除关键词": "自定义对话选项黑名单（逗号/顿号/空格分隔），命中任意词即暂停自动点击",
+        "常规拾取（[F] 拾取）": "自动拾取地面掉落物（不误点雪球或交谈）",
+        "成熟作物采摘（[F] 采摘）": "靠近成熟作物出现「采摘」时自动按 F 采收",
+        "雪球拾取（[F] 拾取雪球）": "雪地出现「拾取雪球」时自动拾取（默认关闭避免装满背包）",
+        "拾取补充白名单": "需要额外自动按 F 交互的提示词（逗号/空格分隔，支持子串匹配）",
+        "拾取排除黑名单": "绝不自动交互的提示词（优先级高于白名单）",
+    },
+    config_type={
+        "自动对话推进键": {
+            "type": "drop_down",
+            "options": ["跟随交互键（默认 F）", "鼠标左键", "空格（Space）", "F"],
+        },
+        "自动对话选项策略": {
+            "type": "drop_down",
+            "options": ["自动选第一项（推荐）", "仅自动选唯一选项", "遇到选项暂停"],
+        },
+        "对话选项排除关键词": {"type": "line_edit"},
+        "拾取补充白名单": {"type": "line_edit"},
+        "拾取排除黑名单": {"type": "line_edit"},
+    },
 )
 
 launch_option = ConfigOption(
@@ -81,7 +128,7 @@ config = {
     "log_file": "logs/ok-pp.log",
     "error_log_file": "logs/ok-pp_error.log",
     "version": version,
-    "global_configs": [game_key_option, launch_option],
+    "global_configs": [game_key_option, launch_option, assist_filter_option],
     "my_app": ["src.globals", "Globals"],
     "start_timeout": 180,
     "wait_until_settle_time": 0.2,
@@ -138,12 +185,35 @@ config = {
         "<p style='color:red;'><strong>本软件免费开源，仅供个人学习与自动化研究使用，禁止商用。</strong></p>"
         "<p>仅通过画面识别与标准键鼠消息交互，不读内存、不改游戏文件、不注入进程。</p>"
     ),
+    "task_category_colors": {
+        "游戏启停": "#2E8558",
+        "日常领奖": "#D4942A",
+        "自动钓鱼": "#2A8C94",
+        "生活与寻路": "#6D5BD0",
+    },
+    "custom_tabs": [
+        ["src.gui.quick_assist_tab", "QuickAssistTab"],
+        ["src.gui.fishing_report_tab", "FishingReportTab"],
+    ],
     "onetime_tasks": [
         ["src.tasks.LauncherTask", "LauncherTask"],
         ["src.tasks.DailyTask", "DailyTask"],
+        ["src.tasks.ClaimTasks", "ClaimMailTask"],
+        ["src.tasks.ClaimTasks", "ClaimEventsTask"],
+        ["src.tasks.ClaimTasks", "ClaimFootprintsTask"],
+        ["src.tasks.ClaimTasks", "ClaimEncyclopediaTask"],
+        ["src.tasks.ClaimTasks", "ClaimBazaarDailyTask"],
+        ["src.tasks.ClaimTasks", "RedeemCodesTask"],
+        ["src.tasks.FishingTask", "FishingTask"],
+        ["src.tasks.CoastalFishingTask", "CoastalFishingTask"],
+        ["src.tasks.BazaarBridgeFishingTask", "BazaarBridgeFishingTask"],
+        ["src.tasks.AutoCookTask", "AutoCookTask"],
+        ["src.tasks.AutoNavigateTask", "AutoNavigateTask"],
+        ["src.tasks.CloseGameTask", "CloseGameTask"],
         ["ok", "DiagnosisTask"],
     ],
     "trigger_tasks": [
+        ["src.tasks.ResidentAssistTask", "ResidentAssistTask"],
         ["src.tasks.AutoDialogTask", "AutoDialogTask"],
     ],
 }
