@@ -11,6 +11,7 @@ from src.runtime.task_clock import bind_task_clock
 from src.tasks.BasePPTask import BasePPTask
 from src.tasks.ClaimTasks import (
     GROUP_DAILY,
+    _return_to_main_hud,
     parse_redeem_codes,
     run_claim_bazaar_daily,
     run_claim_encyclopedia,
@@ -79,6 +80,9 @@ class DailyTask(BasePPTask):
                     self.info_set("当前步骤", "兑换码")
                     self.redeem()
 
+                if not self._runtime.stopped and (done or use_builtin or self.redeem_codes()):
+                    returned = _return_to_main_hud(self._runtime)
+                    self.info_set("返回大世界", "已确认" if returned else "未确认")
                 self.info_set("完成", "、".join(done) or "无")
                 self.info_set("跳过", "、".join(skipped) or "无")
                 self.log_info(f"日常结束：完成 {len(done)} 项，跳过 {len(skipped)} 项", notify=True)

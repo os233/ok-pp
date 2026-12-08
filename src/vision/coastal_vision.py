@@ -55,7 +55,9 @@ def analyze_rock_obstacle(
     mask = (stone_color & (value >= 25) & (value <= 210) & (ocean_mask == 0)).astype(np.uint8)
     if pier_mask is not None:
         mask[pier_mask > 0] = 0
-    gray_ground_continues = float(mask[480:540, 520:760].mean()) >= 0.60
+    # 灰沙可能只覆盖脚前至脚下；不能只在角色身后取样，否则材质边缘会被裁成独立石块。
+    _, material_labels = cv2.connectedComponents(mask)
+    ground_labels = material_labels[350:470, 520:760]
     # 限制在世界场景内，排除任务栏、远景及角色头顶；脚下地面不参与前方障碍判定。
     mask[:90] = 0
     mask[345:] = 0
@@ -69,8 +71,9 @@ def analyze_rock_obstacle(
         x, y, width, height, area = map(int, stats[label])
         if area < 6000 or width < 90 or height < 65:
             continue
-        # 同色材质铺满前方且延续到身后时更像平坦灰地，不能仅凭灰色占比触发掉头。
-        if gray_ground_continues and area >= (900 - 380) * (345 - 90) * 0.75:
+        # 仅排除与脚下连续的同一个材质连通域，不能让远处灰地遮蔽独立石礁。
+        material = int(material_labels[labels == label][0])
+        if float(np.mean(ground_labels == material)) >= 0.60:
             continue
         near_px = int(np.count_nonzero(labels[250:335, 520:760] == label))
         if near_px >= 1800 and area > best.area_px:

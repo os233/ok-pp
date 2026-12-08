@@ -439,6 +439,7 @@ def _water_side_bias(frame: np.ndarray) -> int:
 
 
 def _scene_motion(prev: np.ndarray | None, curr: np.ndarray) -> float:
+    """用侧方场景角点的共识位移判断进度，避免水面动画掩盖码头前卡阻。"""
     if prev is None or prev.shape != curr.shape:
         return 99.0
     strips = (
@@ -447,12 +448,24 @@ def _scene_motion(prev: np.ndarray | None, curr: np.ndarray) -> float:
     )
     scores: list[float] = []
     for p_crop, c_crop in strips:
-        diff = cv2.absdiff(p_crop, c_crop).mean(axis=2)
-        non_ocean = ~_ocean_mask(c_crop)
-        if int(np.count_nonzero(non_ocean)) >= 3000:
-            scores.append(float(np.mean(diff[non_ocean])))
-        else:
-            scores.append(float(np.mean(diff)))
+        mask = (~(_ocean_mask(p_crop) | _ocean_mask(c_crop))).astype(np.uint8) * 255
+        p_gray = cv2.cvtColor(p_crop, cv2.COLOR_BGR2GRAY)
+        c_gray = cv2.cvtColor(c_crop, cv2.COLOR_BGR2GRAY)
+        points = cv2.goodFeaturesToTrack(
+            p_gray, maxCorners=120, qualityLevel=0.02, minDistance=8, blockSize=7, mask=mask,
+        )
+        if points is None or len(points) < 6:
+            continue
+        tracked, status, _ = cv2.calcOpticalFlowPyrLK(p_gray, c_gray, points, None)
+        valid = status[:, 0] != 0
+        before, after = points[valid, 0], tracked[valid, 0]
+        if len(before) < 6:
+            continue
+        _, inliers = cv2.estimateAffinePartial2D(before, after, method=cv2.RANSAC, ransacReprojThreshold=1.5)
+        if inliers is None or np.count_nonzero(inliers) < 6:
+            continue
+        shifts = np.linalg.norm(after - before, axis=1)
+        scores.append(float(np.median(shifts[inliers[:, 0] != 0])))
     return float(sum(scores) / len(scores)) if scores else 99.0
 
 

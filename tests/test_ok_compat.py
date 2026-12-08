@@ -25,6 +25,40 @@ from src.core.startup_guard import (
 )
 
 
+def test_session_input_propagates_agent_errors_without_host_input(monkeypatch):
+    from ok.device.interaction_methods.child_session import ChildSessionInteraction
+
+    monkeypatch.delattr(ChildSessionInteraction, ok_compat_mod._PATCHED_FLAG, raising=False)
+    monkeypatch.setattr(ChildSessionInteraction, "_call", ChildSessionInteraction._call)
+    ok_compat_mod._patch_session_input()
+    client = SimpleNamespace(call=MagicMock(side_effect=AgentError("mock disconnected")))
+    interaction = ChildSessionInteraction(SimpleNamespace(), client=client)
+    with pytest.raises(AgentError, match="mock disconnected"):
+        interaction.move_relative(12, -8)
+    client.call.assert_called_once_with("move_relative", dx=12, dy=-8)
+
+
+@pytest.mark.parametrize("clickable", [False, True])
+def test_real_pynput_type_supports_relative_movement_in_its_own_session(monkeypatch, clickable):
+    from ok.device.interaction_methods.pynput import PynputInteraction
+
+    from src.interaction import window
+    from src.tasks.BasePPTask import BasePPTask
+
+    ok_compat_mod._patch_session_input()
+    interaction = PynputInteraction.__new__(PynputInteraction)
+    interaction.clickable = MagicMock(return_value=clickable)
+    send_relative = MagicMock(return_value=True)
+    monkeypatch.setattr(window, "send_mouse_relative", send_relative)
+    task = BasePPTask.__new__(BasePPTask)
+    task._executor = SimpleNamespace(interaction=interaction, device_manager=SimpleNamespace(in_child_session=True))
+    task.sleep = MagicMock()
+    assert task.move_mouse_relative(12, -8, steps=1) is clickable
+    assert send_relative.call_count == int(clickable)
+    if clickable:
+        send_relative.assert_called_once_with(12, -8)
+
+
 @pytest.fixture(autouse=True)
 def _isolate_real_registry_startup_restore(monkeypatch):
     """隔离 ok_compat 启动期注册表恢复，确保全部单元测试绝对零真实系统副作用。"""

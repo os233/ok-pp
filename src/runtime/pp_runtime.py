@@ -4,7 +4,7 @@
 OCR 坐标映射、暂停感知时钟与三模式后台透明输入路由：
 - ChildSession 宿主 / 内部模式：全部动作直通子会话独立输入队列，零宿主干扰；
 - 普通桌面后台模式：UI 点击/滚动/拖拽与后台左键全经 ``PPInteraction`` 零切焦后台执行，
-  快捷键支持纯后台消息与空闲礼让极短焦脉冲秒切回双通道。
+  UI 快捷键走后台消息，原始输入等待用户切回游戏。
 """
 
 from __future__ import annotations
@@ -478,6 +478,8 @@ class PPRuntime:
 
     def capture(self, *, stop_on_bad_frame: bool = True) -> np.ndarray:
         """抓取下一帧并归一化至 1280×720 BGR 图像。"""
+        if getattr(self.task, "requires_foreground_input", False) or getattr(self.task, "_held_input_keys", None):
+            self.task.wait_for_input_ready()
         executor = getattr(self.task, "executor", None)
         dm = getattr(executor, "device_manager", None)
         capture_method = getattr(dm, "capture_method", None)
@@ -591,7 +593,7 @@ class PPRuntime:
         post_delay: float = 0.4,
         allow_brief_focus: bool = False,
     ) -> bool:
-        """发送单次按键脉冲：在普通桌面后台支持纯后台与空闲礼让焦脉冲自动归还双通道。"""
+        """UI 优先走后台消息；需要原始输入时等待用户切回游戏。"""
         if self.stopped:
             return False
         if target == "skip" and self.skip_key_override:
@@ -601,8 +603,7 @@ class PPRuntime:
             ok = self.task.click_mouse_button(norm, down_time=0.05, after_sleep=post_delay)
             return bool(ok)
         if self._use_background_input():
-            # 若显式允许短暂焦脉冲（如 3D 锁鼠模式下按 Esc 呼出手机），走空闲礼让焦脉冲自动恢复前台；
-            # 否则优先尝试零切焦后台 PostMessage。
+            # 参数名保留兼容既有调用；原始输入通道由任务层等待用户切回，不主动切焦。
             fg = True if allow_brief_focus else False
             return bool(
                 self.task.send_raw_key(

@@ -20,6 +20,10 @@ def _make_bare_task(*, interaction=None, hwnd_window=None, in_child_session: boo
     task = BasePPTask.__new__(BasePPTask)
     dm = SimpleNamespace(in_child_session=in_child_session, hwnd_window=hwnd_window)
     task._executor = SimpleNamespace(interaction=interaction, device_manager=dm)
+    task._held_input_keys = set()
+    task._held_input_buttons = set()
+    task._active_time_paused_total = 0.0
+    task.info_set = MagicMock()
     task.sleep = MagicMock()
     task.send_key = MagicMock()
     task.next_frame = MagicMock(return_value="frame")
@@ -75,12 +79,11 @@ def test_move_mouse_relative_supports_pp_child_session_and_pynput():
     assert sum(dy for _, dy in moves) == -5
     assert len(moves) == 3
 
-    # 3. ChildSession 内部 PynputInteraction 回退
-    mouse_ctl = SimpleNamespace(move=MagicMock())
-    pynput_inter = SimpleNamespace(mouse=mouse_ctl, clickable=MagicMock(return_value=True))
+    # 子会话内部的当前交互实现提供相对位移能力。
+    pynput_inter = SimpleNamespace(move_relative=MagicMock(return_value=True))
     t_pynput = _make_bare_task(interaction=pynput_inter, in_child_session=True)
-    assert t_pynput.move_mouse_relative(30, 15) is True
-    mouse_ctl.move.assert_called_once_with(30, 15)
+    assert t_pynput.move_mouse_relative(30, 15, steps=1) is True
+    pynput_inter.move_relative.assert_called_once_with(30, 15)
 
 
 def test_ensure_foreground_uses_hwnd_adapter_in_child_session():
@@ -152,3 +155,59 @@ def test_active_time_advances_in_mcp_exclusive_mode_even_when_executor_paused():
         t1 = task.active_time()
 
     assert t1 - t0 == pytest.approx(2.5)
+
+
+def test_focus_wait_freezes_time_releases_then_restores_holds():
+    from unittest.mock import patch
+
+    clock = [10.0]
+    focused = [False]
+    interaction = SimpleNamespace(
+        input_ready=lambda: focused[0], foreground_keyboard=True,
+        release_all=MagicMock(), send_key_down=MagicMock(return_value=True), mouse_down=MagicMock(),
+    )
+    task = _make_bare_task(interaction=interaction, hwnd_window=SimpleNamespace(exists=True))
+    task._held_input_keys = {"w"}
+    task._held_input_buttons = {"left"}
+    task._executor.check_enabled = MagicMock()
+
+    def wait(_seconds):
+        clock[0] += 8.0
+        assert task.active_time() == 10.0
+        assert task._held_input_keys == set()
+        assert task._held_input_buttons == set()
+        focused[0] = True
+
+    task._executor.sleep = wait
+    with patch("src.tasks.BasePPTask.time.monotonic", side_effect=lambda: clock[0]):
+        task.wait_for_input_ready()
+        assert task.active_time() == 10.0
+        clock[0] += 2.0
+        assert task.active_time() == 12.0
+    interaction.release_all.assert_called_once()
+    interaction.send_key_down.assert_called_once_with("w", foreground=None)
+    interaction.mouse_down.assert_called_once_with(-1, -1, key="left", move=False)
+
+
+def test_stop_during_focus_wait_does_not_restore_inputs():
+    from ok import TaskDisabledException
+
+    interaction = SimpleNamespace(input_ready=lambda: False, release_all=MagicMock())
+    task = _make_bare_task(interaction=interaction)
+    task._held_input_keys = {"w"}
+    task._executor.check_enabled = MagicMock(side_effect=TaskDisabledException())
+    with pytest.raises(TaskDisabledException):
+        task.wait_for_input_ready()
+    assert task._held_input_keys == set()
+    assert task._input_wait_active_at is None
+
+
+@pytest.mark.parametrize("internal", [False, True])
+def test_child_input_never_checks_host_foreground(internal):
+    interaction = SimpleNamespace(input_ready=MagicMock(side_effect=AssertionError("不能读取宿主焦点")))
+    task = _make_bare_task(
+        interaction=interaction, hwnd_window=SimpleNamespace(is_child_session=not internal),
+        in_child_session=internal,
+    )
+    task.wait_for_input_ready()
+    interaction.input_ready.assert_not_called()

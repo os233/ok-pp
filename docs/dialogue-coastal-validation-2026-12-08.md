@@ -106,7 +106,7 @@
 
 最终正例 `2ab3d97dfd2a420c8c8c4a8b64e951a3`：运行约66秒遇到真实灰蓝岩体，实体59,209像素、近端9,552像素；从确认受阻到平滑转向完成约2.25秒，其中转镜1.64秒、16步、净转+1521 dx。海侧由右变左，后置条件通过后继续巡逻3秒。已逐张核查触发、复核、继续前进三张图：第一张为用户同类石礁，第二张岩体移至左后侧，第三张已离开岩体沿反向沙滩行走；输入集合最终为空。该轮可计为当前场景实机通过。普通桌面持续前行会保留游戏前台，本轮不能据此声称整段行走无宿主焦点影响；转镜和 Alt 点击的短暂借焦归还分别独立验证。
 
-当前离线检查：203项测试通过，两个上游 Qt 弃用告警；compileall通过。全仓 Ruff 343项，与提交前基线相比没有新增，但全仓 Ruff 仍非零，不能标记通过。F9、钓鱼与其他功能的既有证据及未覆盖范围见接手报告；没有增加所有任务/三模式均已验收的断言。
+当前离线检查：243项测试通过，两个上游 Qt 弃用告警；compileall通过。全仓 Ruff 343项，与提交前基线相比没有新增，但全仓 Ruff 仍非零，不能标记通过。F9、钓鱼与其他功能的既有证据及未覆盖范围见接手报告；没有增加所有任务/三模式均已验收的断言。
 
 ## 可复现验收矩阵
 
@@ -132,7 +132,7 @@
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider
-# 203 passed, 2 warnings
+# 243 passed, 2 warnings
 .\.venv\Scripts\python.exe -m compileall -q src tests start_mcp.py main.py main_debug.py
 # exit 0
 .\.venv\Scripts\python.exe -m ruff check tests/test_coastal_rocks.py tests/test_ocr_dialogue_coordinates.py tests/test_alt_click_focus.py

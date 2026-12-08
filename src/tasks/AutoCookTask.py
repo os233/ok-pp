@@ -15,6 +15,7 @@ from qfluentwidgets import FluentIcon
 from src.runtime.pp_runtime import PPRuntime
 from src.runtime.task_clock import bind_task_clock, task_time
 from src.tasks.BasePPTask import BasePPTask
+from src.tasks.ClaimTasks import _return_to_main_hud
 from src.vision.cooking_vision import (
     SAFE_CONTINUE_CLICK,
     CookingSkipController,
@@ -365,7 +366,7 @@ def run_auto_cook_loop(
         runtime.log(f"自动做菜已手动停止（共完成 {rounds} 轮）。")
 
     return AutoCookResult(
-        succeeded=True,
+        succeeded=stop_reason not in {"cook_start_no_response", "round_timeout"},
         rounds=rounds,
         stop_reason=stop_reason,
         hq_cancels=hq_cancels,
@@ -408,6 +409,10 @@ class AutoCookTask(BasePPTask):
                 res = run_auto_cook_loop(runtime, vision, max_rounds=max_rounds)
                 self.info_set("已完成轮数", res.rounds)
                 self.info_set("结束原因", res.stop_reason or "完成")
+                if not runtime.stopped and res.stop_reason in {"max_rounds_reached", "ingredients_exhausted"}:
+                    returned = _return_to_main_hud(runtime)
+                    self.info_set("返回大世界", "已确认" if returned else "未确认")
+                    return res.succeeded and returned
                 return res.succeeded
             finally:
                 runtime.release()

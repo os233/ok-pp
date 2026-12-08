@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 
-from src.tasks.AutoCookTask import run_auto_cook_loop
+from src.tasks.AutoCookTask import AutoCookResult, AutoCookTask, run_auto_cook_loop
 from src.tasks.AutoDialogTask import AutoDialogTask
 from src.tasks.ClaimTasks import REDEEM_MODAL_TITLE_ROI, run_redeem_codes
 from src.tasks.CloseGameTask import CloseGameTask
@@ -134,6 +134,83 @@ def test_auto_cook_cancels_hq_warning_modal_immediately():
     assert rt.clicks == [(531, 588)]
 
 
+def test_safe_cooking_can_start_and_finish_a_round_after_menu_is_preserved():
+    rt = _DummyRuntime()
+    vision = MagicMock()
+    vision.auto_cook_ready = True
+    vision.detect_high_quality_warning.return_value = None
+    button = CookStartButton((1140, 668), (1030, 632, 230, 72), 0.95, 0.8, True)
+    # 预检查、两次品质确认后进入动画，再返回菜单结算。
+    vision.detect_cook_button.side_effect = [button, button, button, None, button]
+    vision.inspect_slots.return_value = SlotSafetyReport((), True, "")
+    with patch("src.tasks.AutoCookTask.CookingSkipController") as controller:
+        controller.return_value.step.return_value = SimpleNamespace(action="", kind="")
+        result = run_auto_cook_loop(
+            rt, vision, max_rounds=1, settle_sec=0, double_check_sec=0, poll_sec=0,
+        )
+    assert result.succeeded
+    assert result.rounds == 1
+    assert result.stop_reason == "max_rounds_reached"
+    assert rt.clicks == [button.click_point]
+    assert vision.inspect_slots.call_count == 2
+
+
+def test_cooking_start_without_response_is_a_failure_after_one_retry():
+    rt = _DummyRuntime()
+    vision = MagicMock()
+    vision.auto_cook_ready = True
+    vision.detect_high_quality_warning.return_value = None
+    button = CookStartButton((1140, 668), (1030, 632, 230, 72), 0.95, 0.8, True)
+    vision.detect_cook_button.return_value = button
+    vision.inspect_slots.return_value = SlotSafetyReport((), True, "")
+    with patch("src.tasks.AutoCookTask.task_time.monotonic", side_effect=[0.0, 0.0, 2.0, 4.0]):
+        result = run_auto_cook_loop(rt, vision, settle_sec=0, double_check_sec=0, poll_sec=0)
+    assert not result.succeeded
+    assert result.stop_reason == "cook_start_no_response"
+    assert rt.clicks == [button.click_point, button.click_point]
+
+
+def test_cooking_task_returns_to_world_after_completion_and_releases_inputs():
+    task = AutoCookTask.__new__(AutoCookTask)
+    task.config = {}
+    task.info_set = MagicMock()
+    runtime = MagicMock(stopped=False)
+    with (
+        patch("src.tasks.AutoCookTask.PPRuntime", return_value=runtime),
+        patch("src.tasks.AutoCookTask.CookingVision"),
+        patch("src.tasks.AutoCookTask.run_auto_cook_loop", return_value=AutoCookResult(True, 1, "max_rounds_reached", 0, 0)),
+        patch("src.tasks.AutoCookTask._return_to_main_hud", return_value=True) as back,
+    ):
+        assert task.run()
+    back.assert_called_once_with(runtime)
+    runtime.release.assert_called_once()
+
+
+@patch("src.tasks.ClaimTasks._load_bgr", return_value=None)
+def test_background_claim_closes_subpage_and_phone_until_world_is_confirmed(_load):
+    from src.tasks.ClaimTasks import _finish_phone_subpage
+
+    rt = _DummyRuntime()
+    rt._use_background_input = lambda: True
+    with (
+        patch("src.tasks.ClaimTasks._is_main_hud", side_effect=[False, False, True]),
+        patch("src.tasks.ClaimTasks._is_phone_open", side_effect=[False, True]),
+        patch("src.tasks.ClaimTasks._match_template_center", return_value=(1200, 30)),
+    ):
+        assert _finish_phone_subpage(rt)
+    assert rt.clicks == [(1200, 30), (58, 128)]
+
+
+def test_world_return_never_sends_input_after_stop():
+    from src.tasks.ClaimTasks import _return_to_main_hud
+
+    rt = _DummyRuntime()
+    rt.stopped = True
+    assert not _return_to_main_hud(rt)
+    assert not rt.clicks
+    assert not rt.keys
+
+
 def test_redeem_codes_uses_input_text_in_child_session_without_touching_clipboard(tmp_path):
     """宿主控 ChildSession 模式下兑换码必须走 input_text，严禁读写宿主机剪贴板。"""
     rt = _DummyRuntime(is_child_session=True)
@@ -150,7 +227,7 @@ def test_redeem_codes_uses_input_text_in_child_session_without_touching_clipboar
     rt._ocr_handler = lambda roi, frame: [hit]
 
     with (
-        patch("src.tasks.ClaimTasks._finish_phone_subpage", return_value=None),
+        patch("src.tasks.ClaimTasks._finish_phone_subpage", return_value=True),
         patch("src.tasks.ClaimTasks._wait_redeem_submit_ready", return_value=True),
         patch("src.tasks.ClaimTasks._set_clipboard_text") as mock_set_clip,
         patch("src.tasks.ClaimTasks.load_done_redeem_codes", return_value=set()),

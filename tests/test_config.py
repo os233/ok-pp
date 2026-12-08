@@ -28,7 +28,7 @@ def test_game_window_and_child_session_contract():
     assert launch_option.default_config["Google Play 协议"] == DEFAULT_GOOGLE_PLAY_URI
     assert launch_option.default_config["等待启动超时(秒)"] == 180
     assert win["interaction"][0] is PPInteraction
-    assert "Pynput" in win["interaction"]
+    assert win["interaction"] == [PPInteraction]
     assert win["capture_method"][0] == "WGC"
     assert config["supported_resolution"]["ratio"] == "16:9"
     assert config["gui"]["type"] == "qt"

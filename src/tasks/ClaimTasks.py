@@ -272,25 +272,11 @@ def _return_to_main_hud(runtime: PPRuntime) -> bool:
 
 
 def _finish_phone_subpage(runtime: PPRuntime) -> bool:
-    """关闭子界面；后台模式下保留在手机桌面，使串联多个领奖任务时无需重复切焦。"""
-    if not runtime._use_background_input():
-        return _return_to_main_hud(runtime)
-    close_tpl = _load_bgr("ui", "close_x.png")
-    for _ in range(4):
-        if runtime.stopped:
-            return False
-        frame = _safe_capture(runtime)
-        if frame is None:
-            return False
-        if _is_phone_open(runtime, frame) or _is_main_hud(runtime, frame):
-            return True
-        pt = _match_template_center(frame, close_tpl, CLOSE_X_ROI, threshold=0.78)
-        if pt is not None:
-            runtime.click(pt[0], pt[1], post_delay=0.65)
-        else:
-            runtime.click(CLOSE_X_FALLBACK[0], CLOSE_X_FALLBACK[1], post_delay=0.65)
-    frame = _safe_capture(runtime)
-    return _is_phone_open(runtime, frame) or _is_main_hud(runtime, frame)
+    """领奖任务完成后统一返回大世界，不把手机页残留给下一项任务。"""
+    returned = _return_to_main_hud(runtime)
+    if not returned and not runtime.stopped:
+        runtime.log("未能确认返回大世界，任务收尾未完成。")
+    return returned
 
 
 def _is_card_claimed(frame: np.ndarray, cx: int, cy: int) -> bool:
@@ -557,10 +543,10 @@ def run_claim_mail(runtime: PPRuntime, *, delete_read: bool = False) -> bool:
                 runtime.click(MAIL_DELETE_READ_FALLBACK[0], MAIL_DELETE_READ_FALLBACK[1], post_delay=0.6)
             runtime.click_text(("确认", "确定"), roi=(380, 320, 520, 260), post_delay=0.5)
 
-    _finish_phone_subpage(runtime)
+    returned = _finish_phone_subpage(runtime)
     suffix = "（并清理已读）" if delete_read else ""
     runtime.log(f"【领取飞件箱】完成：已处理 {' / '.join(claimed_tabs)}{suffix}。")
-    return True
+    return returned
 
 
 def _claim_safe_event_buttons(runtime: PPRuntime) -> int:
@@ -678,9 +664,9 @@ def run_claim_events(runtime: PPRuntime) -> bool:
             if frame is None:
                 break
 
-    _finish_phone_subpage(runtime)
+    returned = _finish_phone_subpage(runtime)
     runtime.log(f"【活动中心签到与领奖】完成：共触发安全领奖/签到 {total_claimed} 次。")
-    return True
+    return returned
 
 
 def run_claim_footprints(runtime: PPRuntime) -> bool:
@@ -720,7 +706,7 @@ def run_claim_footprints(runtime: PPRuntime) -> bool:
         badge_tpl,
         resident_mode=False,
     )
-    _finish_phone_subpage(runtime)
+    returned = _finish_phone_subpage(runtime)
     if claimed_daily > 0:
         runtime.log(
             f"【领取足迹手册】完成：共领取 {claimed_perm + claimed_daily} 项奖励"
@@ -728,7 +714,7 @@ def run_claim_footprints(runtime: PPRuntime) -> bool:
         )
     else:
         runtime.log(f"【领取足迹手册】完成：共领取 {claimed_perm} 项足迹奖励。")
-    return True
+    return returned
 
 
 def run_claim_encyclopedia(runtime: PPRuntime) -> bool:
@@ -802,9 +788,9 @@ def run_claim_encyclopedia(runtime: PPRuntime) -> bool:
         else:
             claimed += claim_encyclopedia_category_page(runtime, badge_tpl, return_to_main=True)
 
-    _finish_phone_subpage(runtime)
+    returned = _finish_phone_subpage(runtime)
     runtime.log(f"【领取万象收藏】完成：共领取 {claimed} 项收藏奖励。")
-    return True
+    return returned
 
 
 def run_claim_bazaar_daily(runtime: PPRuntime) -> bool:
@@ -877,6 +863,9 @@ def run_claim_bazaar_daily(runtime: PPRuntime) -> bool:
         runtime.press_key("phone", post_delay=0.6)
 
     extra = f"（{cap_info}）" if cap_info else ""
+    if not _return_to_main_hud(runtime):
+        runtime.log("街市奖励已领取，但未能确认返回大世界。")
+        return False
     runtime.log(f"【星空街市 · 每日交游领奖】完成：共领取 {claimed} 项奖励{extra}。")
     return True
 
@@ -1048,9 +1037,9 @@ def run_redeem_codes(
     if modal_open:
         runtime.click(REDEEM_MODAL_CLOSE_PT[0], REDEEM_MODAL_CLOSE_PT[1], post_delay=0.5)
 
-    _finish_phone_subpage(runtime)
+    returned = _finish_phone_subpage(runtime)
     runtime.log(f"【兑换码兑换】完成：共提交 {len(codes)} 个，成功 {succeeded} 个（奖励请前往飞件箱领取）。")
-    return True
+    return returned
 
 
 # ==================== 独立日常任务类 ====================

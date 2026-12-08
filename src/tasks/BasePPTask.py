@@ -5,9 +5,10 @@ from __future__ import annotations
 import time
 from typing import Any, Callable, Iterator, Literal
 
-from ok import BaseTask
+from ok import BaseTask, TaskDisabledException
 
 from src.config import game_key_option
+from src.core.ok_compat import _patch_session_input
 
 RuntimeMode = Literal["child_session_host", "child_session_internal", "desktop_background"]
 
@@ -21,13 +22,17 @@ class BasePPTask(BaseTask):
     - ``desktop_background``：普通 Windows 桌面，优先走 ``PPInteraction`` 无感后台交互。
     """
 
+    requires_foreground_input = False
+
     def __init__(self, *args, **kwargs):
+        _patch_session_input()
         super().__init__(*args, **kwargs)
         self._active_time_paused_total: float = 0.0
         self._seen_executor_pause_start: float | None = None
         self._task_pause_started_at: float | None = None
         self._held_input_keys: set[str] = set()
         self._held_input_buttons: set[str] = set()
+        self._input_wait_active_at: float | None = None
 
     # ==================== 运行模式感知 ====================
 
@@ -92,6 +97,9 @@ class BasePPTask(BaseTask):
 
     def active_time(self) -> float:
         """返回排除框架与任务暂停时长后的单调活跃时钟（秒）。"""
+        input_wait = getattr(self, "_input_wait_active_at", None)
+        if input_wait is not None:
+            return input_wait
         now = time.monotonic()
         paused_total = getattr(self, "_active_time_paused_total", 0.0)
         seen_pause_start = getattr(self, "_seen_executor_pause_start", None)
@@ -120,6 +128,42 @@ class BasePPTask(BaseTask):
         task_pause_started = getattr(self, "_task_pause_started_at", None)
         current_task_pause = max(0.0, now - task_pause_started) if task_pause_started is not None else 0.0
         return now - paused_total - current_executor_pause - current_task_pause
+
+    def wait_for_input_ready(self) -> None:
+        """普通桌面等待用户切回游戏；冻结业务计时，且始终允许停止任务。"""
+        interaction = self._interaction()
+        if self.is_child_session_mode or not hasattr(interaction, "input_ready") or interaction.input_ready():
+            return
+        held_keys = tuple(self._held_input_keys)
+        held_buttons = tuple(self._held_input_buttons)
+        self.release_all_inputs()
+        started = self.active_time()
+        self._input_wait_active_at = started
+        self.info_set("交互状态", "等待切回游戏（可停止任务）")
+        try:
+            for _ in self.loop(time_out=float("inf"), yield_frame=False):
+                if not self._hwnd_adapter().exists:
+                    raise TaskDisabledException("游戏窗口已断开")
+                if interaction.input_ready():
+                    break
+                # 避免经本类 sleep() 再次进入焦点等待。
+                super().sleep(0.1)
+        finally:
+            self._input_wait_active_at = None
+            self._active_time_paused_total += max(0.0, self.active_time() - started)
+        self.info_set("交互状态", "执行中")
+        for key in held_keys:
+            self.key_down_action(key)
+        for button in held_buttons:
+            self.mouse_down_action(key=button)
+
+    def sleep(self, timeout):
+        """连续 3D 任务失焦时挂起业务推进，UI 任务仍允许后台执行。"""
+        if self.requires_foreground_input or self._held_input_keys:
+            self.wait_for_input_ready()
+        super().sleep(timeout)
+        if self.requires_foreground_input or self._held_input_keys:
+            self.wait_for_input_ready()
 
     def loop(
         self,
@@ -170,21 +214,12 @@ class BasePPTask(BaseTask):
         """按一次游戏内按键，在三种后台模式下自动路由最优通道。
 
         - ChildSession 模式（宿主控/子会话内）：直接发往子会话独立队列，不触发宿主切焦恢复；
-        - 非 ChildSession 桌面模式：支持 ``PPInteraction`` 的空闲礼让焦脉冲自动归还焦点与后台消息双通道。
+        - 非 ChildSession 桌面模式：UI 可走后台消息；原始输入等待用户切回游戏。
         """
-        key = self.game_key(name)
-        interaction = self._interaction()
-        if not self.is_child_session_mode and hasattr(interaction, "foreground_keyboard"):
-            interaction.send_key(
-                key,
-                down_time=down_time,
-                foreground=foreground,
-                restore_focus=restore_focus,
-            )
-            if after_sleep > 0:
-                self.sleep(after_sleep)
-            return
-        self.send_key(key, down_time=down_time, after_sleep=after_sleep)
+        self.send_raw_key(
+            self.game_key(name), down_time=down_time, after_sleep=after_sleep,
+            foreground=foreground, restore_focus=restore_focus,
+        )
 
     def operate(self, fun: Callable[[], Any], *, block: bool = True, restore_cursor: bool = True) -> Any:
         """在批量鼠标保护上下文中执行多步 UI 点击；在 ChildSession / Pynput 模式下自动直通执行。"""
@@ -198,6 +233,8 @@ class BasePPTask(BaseTask):
         interaction = self._interaction()
         if interaction is None:
             return False
+
+        self.wait_for_input_ready()
 
         if hasattr(interaction, "move_mouse_relative"):
             return bool(interaction.move_mouse_relative(dx, dy, steps=steps, delay=delay))
@@ -214,17 +251,10 @@ class BasePPTask(BaseTask):
                 step_dy = sign_y * (base_dy + (1 if i < rem_dy else 0))
                 if step_dx == 0 and step_dy == 0:
                     continue
-                interaction.move_relative(step_dx, step_dy)
+                if interaction.move_relative(step_dx, step_dy) is False:
+                    return False
                 if delay > 0 and i + 1 < total_steps:
                     self.sleep(delay)
-            return True
-
-        # ChildSession 内部运行的 PynputInteraction 回退：确保本会话内游戏置前再移动相对位移
-        mouse_ctl = getattr(interaction, "mouse", None)
-        if mouse_ctl is not None and hasattr(mouse_ctl, "move"):
-            if hasattr(interaction, "clickable") and not interaction.clickable():
-                return False
-            mouse_ctl.move(int(dx), int(dy))
             return True
 
         return False
@@ -297,6 +327,8 @@ class BasePPTask(BaseTask):
             return self.click_mouse_button(norm, down_time=down_time, after_sleep=after_sleep)
         interaction = self._interaction()
         if not self.is_child_session_mode and hasattr(interaction, "foreground_keyboard"):
+            if foreground is not False:
+                self.wait_for_input_ready()
             ok = bool(
                 interaction.send_key(
                     norm,
@@ -325,8 +357,12 @@ class BasePPTask(BaseTask):
         if interaction is None:
             return False
         if not self.is_child_session_mode and hasattr(interaction, "foreground_keyboard"):
-            return bool(interaction.send_key_down(norm, foreground=foreground))
-        self.send_key_down(norm)
+            if foreground is not False:
+                self.wait_for_input_ready()
+            if not interaction.send_key_down(norm, foreground=foreground):
+                return False
+        else:
+            self.send_key_down(norm)
         self._held_input_keys.add(norm)
         return True
 
@@ -344,7 +380,9 @@ class BasePPTask(BaseTask):
         if interaction is None:
             return False
         if not self.is_child_session_mode and hasattr(interaction, "foreground_keyboard"):
-            return bool(interaction.send_key_up(norm, foreground=foreground))
+            result = bool(interaction.send_key_up(norm, foreground=foreground))
+            self._held_input_keys.discard(norm)
+            return result
         self.send_key_up(norm)
         getattr(self, "_held_input_keys", set()).discard(norm)
         return True
@@ -360,6 +398,8 @@ class BasePPTask(BaseTask):
         interaction = self._interaction()
         if interaction is None:
             return False
+        if self.requires_foreground_input:
+            self.wait_for_input_ready()
         if not self.is_child_session_mode and hasattr(interaction, "foreground_keyboard"):
             interaction.click(-1, -1, down_time=down_time, move=False, key=key)
         else:
@@ -380,10 +420,12 @@ class BasePPTask(BaseTask):
         interaction = self._interaction()
         if interaction is None:
             return False
+        if self.requires_foreground_input:
+            self.wait_for_input_ready()
         if not self.is_child_session_mode and hasattr(interaction, "foreground_keyboard"):
             interaction.mouse_down(x, y, key=key, move=move)
-            return True
-        interaction.mouse_down(x, y, key=key)
+        else:
+            interaction.mouse_down(x, y, key=key)
         self._held_input_buttons.add(key)
         return True
 
@@ -406,11 +448,18 @@ class BasePPTask(BaseTask):
 
     def release_all_inputs(self) -> None:
         """释放当前可能被交互层按住的所有键盘和鼠标按键，防止退出或异常时卡键。"""
+        if (
+            not self._held_input_keys and not self._held_input_buttons
+            and getattr(self.executor, "current_task", None) is not self
+        ):
+            return
         interaction = self._interaction()
         if interaction is None:
             return
         if hasattr(interaction, "release_all"):
             interaction.release_all()
+            self._held_input_keys.clear()
+            self._held_input_buttons.clear()
         else:
             # 子会话与 Pynput 没有全量释放接口，只归还本任务实际持有的输入。
             for key in tuple(getattr(self, "_held_input_keys", ())):
@@ -456,6 +505,8 @@ class BasePPTask(BaseTask):
         if interaction is None:
             return False
         if not self.is_child_session_mode and hasattr(interaction, "foreground_keyboard"):
+            if hold_alt:
+                self.wait_for_input_ready()
             interaction.click(cx, cy, down_time=down_time, move=True, key=key, hold_alt=hold_alt)
         elif hold_alt:
             self.key_down_action("lalt")
@@ -539,6 +590,9 @@ class BasePPTask(BaseTask):
             return False
 
         interaction = self._interaction()
+        if hasattr(interaction, "input_ready"):
+            self.wait_for_input_ready()
+            return interaction.input_ready()
         if hasattr(interaction, "ensure_foreground"):
             return bool(interaction.ensure_foreground())
 

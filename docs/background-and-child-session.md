@@ -12,8 +12,8 @@
 | **启用方式** | 在 `ok-pp` GUI 启用 Child Session 并选择 `ChildSession` 捕获方式 | 自动识别，无需手工配置 | 默认自动生效（`WGC` + `PPInteraction`） |
 | **抓图后端** | `ChildSessionCaptureMethod`（子会话内 WGC → localhost TCP） | 本会话 `WGC`（回退 `BitBlt_RenderFull`） | 本会话 `WGC`（回退 `BitBlt_RenderFull`） |
 | **交互后端** | `ChildSessionInteraction`（转发至子会话提权 Agent 的 `pynput`） | `PynputInteraction(keep_on_top=True)` | `PPInteraction`（定制后台交互层） |
-| **后台能力** | **100% 完全隔离后台**：点击、拖拽、滚轮、键盘、3D 视角全部在子会话独立队列运行 | **100% 完全隔离后台**：与主桌面会话彻底隔离，自动维持游戏置顶 | **UI 100% 无切焦后台**；快捷键支持空闲礼让焦脉冲秒切回与后台 `PostMessage` 双通道 |
-| **主桌面干扰** | 零干扰 | 零干扰 | 极低（借光标带位移回放不弹手，焦脉冲避开打字与 IME 选词） |
+| **后台能力** | **100% 完全隔离后台**：点击、拖拽、滚轮、键盘、3D 视角全部在子会话独立队列运行 | **100% 完全隔离后台**：与主桌面会话彻底隔离，自动维持游戏置顶 | UI 使用后台消息；原始输入与连续 3D 交互失焦时等待用户切回游戏 |
+| **主桌面干扰** | 零干扰 | 零干扰 | 不主动切焦；UI 借光标保留物理位移回放 |
 
 ## 1.2 模式 A：宿主控 ChildSession（ok-script 原生能力）
 
@@ -34,7 +34,7 @@
 1. `ok-script` 的 `DeviceManager` 在初始化阶段调用 `ok.child_session.win_api.in_child_session()`。
 2. 检测到已处于子会话内时，自动禁用嵌套 `child_session` 选项，并将当前运行的捕获与交互临时覆盖为 `WGC` + `PynputInteraction(keep_on_top=True)`。
 3. 临时覆盖**不会修改**用户主桌面保存的 `configs/devices.json`。
-4. `BasePPTask` 自动感知 `runtime_mode == "child_session_internal"`，所有按键、相对视角移动与置前动作均无缝落到子会话内独立输入队列。
+4. `BasePPTask` 自动感知 `runtime_mode == "child_session_internal"`。项目兼容层给当前 `PynputInteraction` 补齐 `move_relative`，在进程所在子会话发送标准 `SendInput` 相对位移；宿主转发的 `AgentError` 直接传给任务，禁止把未执行的输入报告为成功。该适配在任务初始化时也会安装，覆盖 CLI 运行入口。宿主侧代理发现指向项目的 `src/core/child_session_agent.py`，通过原有提权辅助链进入子会话，再给代理输入安装同一相对位移实现；代理重启继续使用项目入口。`pynput.move()` 最终调用 `SetCursorPos`，不能作为 Unity 相对输入的替代。
 
 ## 1.4 模式 C：非 ChildSession 普通桌面无感后台（`PPInteraction`）
 
@@ -43,7 +43,7 @@
 1. **后台抓图**：默认 `WGC`（回退 `BitBlt_RenderFull`），游戏窗口被其他窗口完全遮挡时仍可稳定截满 16:9 画面（注意：Windows 系统限制**最小化窗口无法渲染新帧**，请保持窗口处于非最小化的普通/被遮挡状态）。
 2. **用户活动礼让（User-Activity Yielding）**：
    - 借光标前检测用户是否正按住鼠标按键或正在快速滑行鼠标；若有，在有界预算内短暂礼让等待松手/停顿，避免打断拖拽或误点。
-   - 焦脉冲发键前通过 `GetLastInputInfo` 与修饰键检测等待自然输入间隙，避免打断用户在其他软件打字或中文输入法选词。
+   - 原始键盘、视角操作由 `BasePPTask.wait_for_input_ready()` 等待用户切回游戏，不通过反复激活与恢复窗口发送输入。
 3. **带租约保护与物理位移累积回放的鼠标守卫（`MouseInputBlocker`）**：
    - 安装 `WH_MOUSE_LL` 低级钩子拦截借光标期间的物理鼠标抖动，放行脚本自身注入事件与拦截前已按下的按键抬起（防卡键）。
    - **租约安全阀（Lease Timeout）**：单次借光标租约超时后钩子自动解除拦截，杜绝异常情况下锁死物理鼠标。
@@ -51,13 +51,13 @@
 4. **工作区安全边界检查**：
    - 通过 `MonitorFromWindow` + `GetMonitorInfoW`（Per-Monitor DPI V2 物理像素坐标系）计算排除任务栏与屏外区域的可点击工作区边界，避免后台借光标意外触碰系统任务栏或副屏边缘。
 5. **键盘双通道**：
-   - **无感焦脉冲通道（默认，`foreground=True, restore_focus=True`）**：面向 Unity Raw Input 快捷键，先礼让用户空闲，短暂切焦发硬件扫描码（含方向/导航键 `KEYEVENTF_EXTENDEDKEY` 修正），发完后立刻恢复原前台窗口。
+   - **原始输入通道（`foreground=True`）**：面向 Unity Raw Input 快捷键，仅在用户已选中游戏时发硬件扫描码；失焦等待可取消，等待期间冻结业务超时并释放长按输入。连续钓鱼和寻路任务在采帧及睡眠边界检查焦点，恢复时重新按下此前持有的键鼠。`restore_focus` 参数保留接口兼容，不再主动切焦。
    - **纯后台原子突发通道（`foreground=False`）**：无间隙连续投递 `WM_ACTIVATE + WM_SETFOCUS + WM_KEYDOWN/UP`，以及 `WM_CHAR` 文本输入（兑换码等场景），零切焦。
 6. **批量保护上下文（`operate`）**：连续多次 UI 点击包裹在 `self.operate(...)` 内，全程只礼让、借用与回放还原一次光标。
 
 ## 1.5 启动器阶段（Google Play / 官方启动器）的三模式适配
 
-`LauncherTask` 在启动任意业务任务前自动执行，并按运行模式适配后台策略：
+`LauncherTask.enable_after_start` 根据当前捕获连接和目标窗口存活状态决定是否加入前置队列。游戏已绑定时直接运行用户请求的任务；停止后重启不会重新插入启动任务，断线后恢复启动依赖。显式启动任务遇到已存在游戏时绑定后立即结束，不等待或改动当前菜单；新拉起的游戏仍尊重「启动后自动进入游戏」设置：绑定任务立即完成，并将独立的 `EnterGameTask` 放到后续业务任务之前。进游失败或取消时取消其原有依赖任务，避免错误界面继续点击。三种模式分别适配如下：
 
 1. **普通桌面后台模式（模式 C）**：
    - 自动识别到 Google Play 渠道时通过 `googleplaygames://` 协议唤起星布谷地启动器（窗口进程为 `HYP.exe`），否则优先启动官方启动器；

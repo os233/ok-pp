@@ -79,6 +79,8 @@ SPOT_QUALITY_OPTIONS: dict[str, str] = {
 class FishingTask(BasePPTask):
     """定点自动钓鱼任务（支持 ChildSession 与普通桌面后台）。"""
 
+    requires_foreground_input = True
+
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.name = "定点自动钓鱼"

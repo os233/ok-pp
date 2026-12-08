@@ -220,7 +220,7 @@ class LauncherTask(BasePPTask):
         self.group_name = "游戏启停"
         self.group_icon = FluentIcon.PLAY
         self.icon = FluentIcon.PLAY
-        # 设为前置自动启动任务：当 start_exe=False 时，启动任意业务任务前都会先自动执行本任务
+        # 启动控制器读取该属性时，仅为尚未绑定的设备加入启动依赖。
         self.enable_after_start = True
         self.default_config.update(
             {
@@ -234,6 +234,20 @@ class LauncherTask(BasePPTask):
                 "进入游戏超时(秒)": "等待从标题画面进入游戏主界面的超时上限（更新或加载期间自动顺延）",
             }
         )
+
+    @property
+    def enable_after_start(self) -> bool:
+        """已绑定的游戏不再作为其他任务的启动前置，避免打断任务所需的当前界面。"""
+        return self._enable_when_unbound and not self._is_game_bound()
+
+    @enable_after_start.setter
+    def enable_after_start(self, value: bool) -> None:
+        self._enable_when_unbound = value
+
+    def _is_game_bound(self) -> bool:
+        executor = getattr(self, "executor", None)
+        hwnd = self._hwnd_adapter()
+        return bool(executor is not None and executor.connected() and hwnd is not None and hwnd.exists)
 
     def post_init(self) -> None:
         super().post_init()
@@ -364,7 +378,7 @@ class LauncherTask(BasePPTask):
         if self._find_game_window() is not None:
             self.log_info("检测到《星布谷地》已在运行，直接绑定游戏窗口")
             self._attach_game_capture(timeout=20.0, require_stable=False)
-            return self._maybe_enter_game()
+            return True
 
         resolved_mode, target, timeout = self._launch_target_from_config()
         if not target:
@@ -663,7 +677,7 @@ class LauncherTask(BasePPTask):
         if info.get("exists"):
             self.log_info("检测到子会话内《星布谷地》已在运行，直接绑定游戏窗口")
             self._attach_child_session_game(dm, client, timeout=20.0, require_stable=False)
-            return self._maybe_enter_game()
+            return True
 
         if not target:
             self._abort_task(
@@ -913,7 +927,20 @@ class LauncherTask(BasePPTask):
         cfg = getattr(self, "config", None) or {}
         if not cfg.get("启动后自动进入游戏", True):
             return True
-        return self._enter_game(timeout=self._enter_game_timeout())
+        entry = self.get_task_by_class(EnterGameTask)
+        executor = self.executor
+        executor.check_enabled()
+        entry.entry_timeout = self._enter_game_timeout()
+        entry.info_clear()
+        with executor.lock:
+            entry.dependent_tasks = tuple(task for task in executor.onetime_task_queue if task is not entry)
+            entry._enabled = True
+            if entry in executor.onetime_task_queue:
+                executor.onetime_task_queue.remove(entry)
+            executor.onetime_task_queue.insert(0, entry)
+        communicate.task.emit(entry)
+        self.info_set("当前阶段", "游戏已绑定，已安排自动进游")
+        return True
 
     def _is_game_window_alive(self) -> bool:
         """检查目标游戏窗口（或子会话内游戏窗口）当前是否仍存活，避免断连后死等进游超时。"""
@@ -1066,3 +1093,32 @@ class LauncherTask(BasePPTask):
             self.sleep(0.5)
 
         self._abort_task("进入游戏超时", "等待进入《星布谷地》游戏主界面超时，请检查游戏加载或登录状态")
+
+
+class EnterGameTask(LauncherTask):
+    """独立执行进游依赖，避免启动绑定任务被登录、更新或 HUD 识别长期占用。"""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.name = "进入游戏"
+        self.description = "从标题进入大世界；新拉起游戏后可由启动任务自动安排"
+        self.enable_after_start = False
+        self.default_config.pop("启动后自动进入游戏")
+        self.config_description.pop("启动后自动进入游戏")
+        self.entry_timeout: float | None = None
+        self.dependent_tasks: tuple[BasePPTask, ...] = ()
+
+    def run(self) -> bool:
+        succeeded = False
+        try:
+            if not self._enter_game(timeout=self.entry_timeout or self._enter_game_timeout()):
+                self._abort_task("游戏已断开", "进游期间游戏已断开，请重新启动游戏")
+            succeeded = True
+            return True
+        finally:
+            if not succeeded:
+                # 启动依赖失败或取消时，不能让原队列在错误界面继续点击。
+                for task in self.dependent_tasks:
+                    task.disable()
+            self.entry_timeout = None
+            self.dependent_tasks = ()

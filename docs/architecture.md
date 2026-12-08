@@ -20,6 +20,7 @@ ok-pp/
 │   ├── core/
 │   │   ├── game_locator.py          # 游戏客户端、启动器与发行渠道（含 Google Play）动态发现
 │   │   ├── ok_compat.py             # ok-script 3.0.18 运行期兼容补丁（非阻塞状态探针、几何/弹窗/RDP 稳定性修复）
+│   │   ├── child_session_agent.py   # 子会话代理入口，保留框架鉴权并在输入会话内适配原始相对位移
 │   │   └── startup_guard.py         # ChildSession 登录期自启防护（Run 策略 / Startup 目录 / 登录计划任务 + 崩溃自愈）
 │   ├── interaction/
 │   │   ├── window.py                # Per-Monitor DPI 坐标、窗口激活、用户活动礼让、工作区安全边界、底层 Win32 封装
@@ -67,12 +68,12 @@ ok-pp/
 
 1. `src/config.py` 中 `windows["start_exe"] = False`，关闭 `StartController` 直起客户端，并将 `LauncherTask`（`enable_after_start = True`）注册在 `onetime_tasks` 首位；启动任意业务任务前都会自动先执行 `LauncherTask`。
 2. 全局配置 `launch_option`（「启动方式」）支持 **自动识别**、**Google Play 启动器**、**官方启动器**、**直接启动客户端** 四种模式。
-3. 在「自动识别」下，`src/core/game_locator.py` 仅做只读渠道检测（读取游戏目录 `config.ini` 与 `manifest.xml`，并校验系统 `googleplaygames://` 协议注册状态，绝不修改游戏文件），命中 Google Play 渠道即走 `googleplaygames://` 唤起 `HYP.exe` 启动器；启动器阶段使用独立 `PrintWindow` 后台抓帧 + `self.ocr(frame=...)` 与 CEF 渲染子窗口后台点击（全程不劫持 `DeviceManager`，杜绝启动器退出误报 `Game Exited`），待 `PetitPlanet.exe` 主窗口稳定后通过标准设备刷新绑定并同步 UI 连接状态。
+3. 启动依赖按当前绑定状态判断，已存在游戏绑定后立即完成，避免进游 HUD 等待阻塞地图或烹饪任务。新拉起游戏的自动进游开关保持兼容，由独立的 `EnterGameTask` 承接可取消的进游等待，启动绑定任务不再同步等 HUD。在「自动识别」下，`src/core/game_locator.py` 仅做只读渠道检测（读取游戏目录 `config.ini` 与 `manifest.xml`，并校验系统 `googleplaygames://` 协议注册状态，绝不修改游戏文件），命中 Google Play 渠道即走 `googleplaygames://` 唤起 `HYP.exe` 启动器；启动器阶段使用独立 `PrintWindow` 后台抓帧 + `self.ocr(frame=...)` 与 CEF 渲染子窗口后台点击（全程不劫持 `DeviceManager`，杜绝启动器退出误报 `Game Exited`），待 `PetitPlanet.exe` 主窗口稳定后通过标准设备刷新绑定并同步 UI 连接状态。
 
 ## 1.6 与 `ok-manager` 等外部调度器兼容契约
 
 `ok-pp` 原生兼容 `ok-manager` 的 `isOkScript: true` 调度规范：
 
-- 支持命令行 `-t <TaskClassName> -e` 无头队列运行（如 `DailyTask`，启动前自动执行 `LauncherTask`）。
+- 支持命令行 `-t <TaskClassName> -e` 无头队列运行（如 `DailyTask`，仅未绑定时前置执行 `LauncherTask`）。
 - 支持 `calculate_pc_exe_path` 与 `resolve_launch_target` 自动发现客户端、启动器与发行渠道，无需用户手工填写本机硬编码路径。
 - 当被 `ok-manager` 放入 Windows ChildSession 内部启动时，`ok-script` 的 `DeviceManager` 自动识别 `in_child_session`，禁用嵌套 ChildSession 并临时切换为 `WGC` + `PynputInteraction(keep_on_top=True)`，不覆盖用户在主桌面保存的 `configs/devices.json`。

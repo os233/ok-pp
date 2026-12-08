@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from threading import Lock
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -15,6 +16,7 @@ from ok.feature.FeatureSet import FeatureSet
 from src.config import GAME_EXE, GAME_HWND_CLASS
 from src.tasks.LauncherTask import (
     WORLD_HUD_FEATURES,
+    EnterGameTask,
     LauncherTask,
     classify_ingame_text,
     classify_launcher_button,
@@ -58,10 +60,11 @@ def _make_bare_launcher_task(
         "resolution": "",
     }
     hwnd_window = SimpleNamespace(
-        hwnd=300 if connected else 0,
+        hwnd=300 if connected and not uses_child_session else 0,
         width=1920,
         height=1080,
         is_child_session=uses_child_session,
+        exists=connected,
     )
     dm = SimpleNamespace(
         in_child_session=in_child_session,
@@ -590,7 +593,7 @@ def test_launcher_task_enter_game_timeout_raises():
         task._enter_game(timeout=30.0)
 
 
-def test_launcher_task_child_session_host_invokes_enter_game_when_enabled():
+def test_launcher_task_existing_child_game_finishes_without_enter_world_wait():
     task, dm, _, _ = _make_bare_launcher_task(uses_child_session=True, connected=True)
     task.config["启动后自动进入游戏"] = True
     task.config["进入游戏超时(秒)"] = 120
@@ -604,7 +607,91 @@ def test_launcher_task_child_session_host_invokes_enter_game_when_enabled():
 
     assert task.run() is True
     task._attach_child_session_game.assert_called_once()
-    task._enter_game.assert_called_once_with(timeout=120.0)
+    task._enter_game.assert_not_called()
+
+
+@pytest.mark.parametrize("child_session", [False, True])
+def test_start_dependency_tracks_binding_across_stop_restart_and_disconnect(child_session):
+    from ok.core.start_controller import StartController
+
+    task, dm, executor, _ = _make_bare_launcher_task(uses_child_session=child_session)
+    business = SimpleNamespace(enabled=False, paused=False, name="cook")
+    executor.current_task = None
+    executor.get_all_tasks = lambda: [task, business]
+    executor.start = MagicMock()
+    controller = StartController.__new__(StartController)
+    controller.start_exe = False
+    controller.start_timeout = 180
+    controller.resize_to_requested_size = MagicMock()
+    controller.check_auto_hdr = MagicMock()
+    controller.check_gpu_driver_post_processing = MagicMock()
+    queue = []
+    controller._mark_task_enabled = lambda item: queue.append(item)
+    with (
+        patch("ok.core.start_controller.og", SimpleNamespace(executor=executor, device_manager=dm)),
+        patch("ok.core.start_controller.communicate"),
+    ):
+        for _ in range(2):
+            queue.clear()
+            assert controller.do_start(business)
+            assert queue == [business]
+        executor.connected.return_value = False
+        dm.hwnd_window.exists = False
+        queue.clear()
+        assert controller.do_start(business)
+        assert queue == [task, business]
+
+
+def test_existing_desktop_game_does_not_wait_for_world_or_change_current_cooking_ui():
+    task, _, _, _ = _make_bare_launcher_task()
+    task.config["启动后自动进入游戏"] = True
+    task._find_game_window = MagicMock(return_value={"hwnd": 300})
+    task._attach_game_capture = MagicMock()
+    task._enter_game = MagicMock(side_effect=AssertionError("已有烹饪界面不能被进游等待阻塞"))
+    assert task.run() is True
+    task._enter_game.assert_not_called()
+
+
+def test_new_game_binding_completes_before_separately_queued_entry_and_business_tasks():
+    task, _, executor, _ = _make_bare_launcher_task(connected=False)
+    task.config["启动后自动进入游戏"] = True
+    entry = EnterGameTask.__new__(EnterGameTask)
+    entry.info_clear = MagicMock()
+    business = SimpleNamespace(name="cook")
+    executor.lock = Lock()
+    executor.onetime_task_queue = [business]
+    task.get_task_by_class = MagicMock(return_value=entry)
+    task._find_game_window = MagicMock(return_value=None)
+    task._launch_target_from_config = MagicMock(return_value=("direct", "test-game.exe", 30))
+    task._attach_game_capture = MagicMock()
+    task._enter_game = MagicMock(side_effect=AssertionError("绑定任务不能再同步等待进游"))
+    with patch("src.tasks.LauncherTask.execute", return_value=True), patch("src.tasks.LauncherTask.communicate"):
+        assert task.run()
+        assert executor.onetime_task_queue == [entry, business]
+        assert task._maybe_enter_game()
+        assert executor.onetime_task_queue == [entry, business]
+    assert entry.entry_timeout == 180
+    assert entry.dependent_tasks == (business,)
+    task._enter_game.assert_not_called()
+
+
+@pytest.mark.parametrize("error", [None, TaskDisabledException("cancelled"), RuntimeError("input failed")])
+def test_entry_dependency_completion_failure_and_cancel_are_bounded(error):
+    entry = EnterGameTask.__new__(EnterGameTask)
+    entry.entry_timeout = 37
+    dependency = SimpleNamespace(disable=MagicMock())
+    entry.dependent_tasks = (dependency,)
+    entry._enter_game = MagicMock(return_value=True, side_effect=error)
+    if error is None:
+        assert entry.run()
+        dependency.disable.assert_not_called()
+    else:
+        with pytest.raises(type(error), match=str(error)):
+            entry.run()
+        dependency.disable.assert_called_once()
+    entry._enter_game.assert_called_once_with(timeout=37)
+    assert entry.entry_timeout is None
+    assert entry.dependent_tasks == ()
 
 
 def test_launcher_task_enter_game_aborts_quickly_when_game_window_disconnects():

@@ -194,32 +194,20 @@ def test_operate_nested_restores_cursor_once():
     assert pp._mouse_blocker.stop.call_count == 1
 
 
-def test_foreground_keyboard_yields_idle_and_restores_focus():
+@pytest.mark.parametrize("foreground", [False, True])
+def test_raw_keyboard_never_changes_foreground(foreground):
     pp = _make_interaction()
-    pp.yield_user_input = True
-    events = []
-
     with (
-        patch("src.interaction.pp_interaction.is_valid_window", return_value=True),
-        patch("src.interaction.pp_interaction.is_foreground", side_effect=[False, False, True, True]),
-        patch("src.interaction.pp_interaction.yield_for_user_idle", return_value=True) as mock_yield,
-        patch("src.interaction.pp_interaction.activate_window", return_value=True) as mock_activate,
-        patch(
-            "src.interaction.pp_interaction.send_scancode_key",
-            side_effect=lambda vk, is_up=False: events.append((vk, is_up)) or True,
-        ),
-        patch("src.interaction.pp_interaction.win32gui.GetForegroundWindow", return_value=99999),
+        patch.object(pp, "_target_hwnd", return_value=123456),
+        patch("src.interaction.pp_interaction.is_foreground", return_value=foreground),
+        patch("src.interaction.pp_interaction.send_scancode_key", return_value=True) as send,
+        patch("src.interaction.window.activate_window") as activate,
         patch("src.interaction.pp_interaction.time.sleep"),
     ):
-        # 未按下的键直接抬起应被配对保护拦截
         assert pp.send_key_up("esc") is False
-        assert events == []
-
-        assert pp.send_key("esc", restore_focus=True) is True
-
-    mock_yield.assert_called_once()
-    assert events == [(win32con.VK_ESCAPE, False), (win32con.VK_ESCAPE, True)]
-    assert [c.args[0] for c in mock_activate.call_args_list] == [123456, 99999]
+        assert pp.send_key("esc", restore_focus=True) is foreground
+    assert send.call_count == (2 if foreground else 0)
+    activate.assert_not_called()
 
 
 def test_move_relative_alias_forwards_to_move_mouse_relative():
@@ -229,51 +217,24 @@ def test_move_relative_alias_forwards_to_move_mouse_relative():
     mock_rel.assert_called_once_with(12, -8, steps=1, delay=0.0, activate=True)
 
 
+@pytest.mark.parametrize("foreground", [False, True])
 @pytest.mark.parametrize("fail_input", [False, True])
-def test_camera_move_returns_borrowed_focus_and_cursor_even_on_failure(fail_input):
-    """普通桌面相对视角动作借焦后必须归还，失败路径也不能留下游戏前台。"""
+def test_camera_only_sends_when_user_has_selected_game(foreground, fail_input):
     pp = _make_interaction()
-    pp.yield_user_input = True
     with (
         patch.object(pp, "_target_hwnd", return_value=123456),
-        patch.object(pp, "ensure_foreground", return_value=True),
-        patch("src.interaction.pp_interaction.is_foreground", side_effect=[False, True]),
-        patch("src.interaction.pp_interaction.yield_for_user_idle", return_value=True) as idle,
-        patch("src.interaction.pp_interaction.win32gui.GetForegroundWindow", return_value=99999),
-        patch("src.interaction.pp_interaction.get_cursor_pos", return_value=(25, 35)),
-        patch("src.interaction.pp_interaction.is_valid_window", return_value=True),
+        patch("src.interaction.pp_interaction.is_foreground", return_value=foreground),
         patch("src.interaction.pp_interaction.send_mouse_relative", return_value=True,
-              side_effect=RuntimeError("input failed") if fail_input else None),
-        patch("src.interaction.pp_interaction.activate_window", return_value=True) as activate,
-        patch("src.interaction.pp_interaction.unclip_cursor_if_background") as unclip,
+              side_effect=RuntimeError("input failed") if fail_input else None) as move,
+        patch("src.interaction.window.activate_window") as activate,
         patch("src.interaction.pp_interaction.set_cursor_pos") as cursor,
     ):
-        if fail_input:
+        if foreground and fail_input:
             with pytest.raises(RuntimeError, match="input failed"):
                 pp.move_mouse_relative(12, -8)
         else:
-            assert pp.move_mouse_relative(12, -8) is True
-    idle.assert_called_once_with(hwnd=123456)
-    activate.assert_called_once_with(99999, timeout=0.3)
-    unclip.assert_called_once_with(123456)
-    cursor.assert_called_once_with(25, 35)
-
-
-def test_camera_move_preserves_users_new_foreground_selection():
-    """用户在借焦期间切走后，不再归还旧焦点或覆盖用户当前光标。"""
-    pp = _make_interaction()
-    pp.yield_user_input = False
-    with (
-        patch.object(pp, "_target_hwnd", return_value=123456),
-        patch.object(pp, "ensure_foreground", return_value=True),
-        patch("src.interaction.pp_interaction.is_foreground", side_effect=[False, False]),
-        patch("src.interaction.pp_interaction.win32gui.GetForegroundWindow", return_value=99999),
-        patch("src.interaction.pp_interaction.get_cursor_pos", return_value=(25, 35)),
-        patch("src.interaction.pp_interaction.send_mouse_relative", return_value=True),
-        patch("src.interaction.pp_interaction.activate_window") as activate,
-        patch("src.interaction.pp_interaction.set_cursor_pos") as cursor,
-    ):
-        assert pp.move_mouse_relative(12, -8) is True
+            assert pp.move_mouse_relative(12, -8) is foreground
+    assert move.call_count == int(foreground)
     activate.assert_not_called()
     cursor.assert_not_called()
 

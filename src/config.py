@@ -144,7 +144,7 @@ config = {
         # 关闭 StartController 直起 PetitPlanet.exe，交由 LauncherTask 按渠道通过启动器合法拉起
         "start_exe": False,
         # 非 ChildSession 走 PPInteraction 无感后台；ChildSession 内自动切 Pynput 置顶
-        "interaction": [PPInteraction, "Pynput", "PyDirect"],
+        "interaction": [PPInteraction],
         # WGC 后台被遮挡可稳定截满 16:9 画面，失败时回退 BitBlt_RenderFull
         "capture_method": ["WGC", "BitBlt_RenderFull"],
         "check_hdr": False,
@@ -211,6 +211,7 @@ config = {
         ["src.tasks.AutoNavigateTask", "AutoNavigateTask"],
         ["src.tasks.CloseGameTask", "CloseGameTask"],
         ["ok", "DiagnosisTask"],
+        ["src.tasks.LauncherTask", "EnterGameTask"],
     ],
     "trigger_tasks": [
         ["src.tasks.ResidentAssistTask", "ResidentAssistTask"],

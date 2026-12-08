@@ -3295,10 +3295,10 @@ class CoastalFishingEngine:
                     place_history.clear()
                     place_warned = False
                     stall_ticks = 0
-                    if probe == "ocean_lost":
-                        runtime.log("确认石礁候选时丢失海岸，停止巡逻以避免继续盲走。")
-                        stop_reason = "石礁掉头失败"
-                        break
+                    if probe != "stalled":
+                        # 海水边界或暂时丢海不构成石礁证据，交还原有岸线恢复流程处理。
+                        rock_probe_cooldown_until = task_time.monotonic() + 2.0
+                        continue
                     runtime.log(
                         f"前行通道检测到石礁（实体 {rock_state.area_px}px，近端 {rock_state.near_px}px），停止前进并掉头。"
                     )

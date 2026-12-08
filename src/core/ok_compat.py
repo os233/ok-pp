@@ -20,6 +20,7 @@ import threading
 import time
 import winreg
 from contextlib import suppress
+from pathlib import Path
 from typing import Any
 
 from ok import Logger
@@ -750,6 +751,43 @@ def _release_executor_inputs(executor: Any) -> None:
                 logger.debug("释放交互层按键失败", exc_info=exc)
 
 
+def _patch_session_input() -> bool:
+    """补齐子会话内相对移动，并将远程输入失败交还任务处理。"""
+    from ok.child_session import host as cs_host
+    from ok.device.interaction_methods.child_session import ChildSessionInteraction
+    from ok.device.interaction_methods.pynput import PynputInteraction
+
+    changed = False
+    if not _is_patched(ChildSessionInteraction):
+        def _call(self: Any, cmd: str, **kwargs: Any) -> dict:
+            # AgentClient 已负责网络边界校验，吞掉 AgentError 会把未执行的动作当作成功。
+            return self.client.call(cmd, **kwargs)
+
+        ChildSessionInteraction._call = _call
+        setattr(ChildSessionInteraction, _PATCHED_FLAG, True)
+        changed = True
+
+    if not _is_patched(PynputInteraction):
+        def _move_relative(self: Any, dx: int, dy: int) -> bool:
+            from src.interaction.window import send_mouse_relative
+
+            if not self.clickable():
+                return False
+            return send_mouse_relative(dx, dy)
+
+        PynputInteraction.move_relative = _move_relative
+        setattr(PynputInteraction, _PATCHED_FLAG, True)
+        changed = True
+    if not _is_patched(cs_host.agent_script):
+        def _agent_script() -> str:
+            return str(Path(__file__).with_name("child_session_agent.py"))
+
+        setattr(_agent_script, _PATCHED_FLAG, True)
+        cs_host.agent_script = _agent_script
+        changed = True
+    return changed
+
+
 def _patch_executor_stop_and_release() -> bool:
     """暂停或停止任务时立即释放所有长按键鼠并唤醒睡眠中的执行器，消除卡键与停机延迟。"""
     from ok.task import TaskExecutor as te_mod
@@ -857,6 +895,7 @@ def apply_ok_script_patches(*, include_gui: bool = True) -> dict[str, bool]:
         ("child_session_nonblocking_info", _patch_child_session_window_nonblocking),
         ("child_session_host_and_tab", lambda: _patch_child_session_host_and_tab(include_gui=include_gui)),
         ("executor_stop_and_release", _patch_executor_stop_and_release),
+        ("session_input", _patch_session_input),
     ]
     if include_gui:
         patch_steps.extend(

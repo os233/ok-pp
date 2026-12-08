@@ -2,7 +2,7 @@
 
 面向非 ChildSession 普通桌面后台运行，针对 Unity 2022.3 (IL2CPP) + MHYSDKInputSystem 封装：
 - UI 操作完全后台无切焦：用户活动礼让 + WH_MOUSE_LL 租约保护 + 借光标物理位移累积回放；
-- 键盘操作支持双通道：默认空闲礼让的极短焦脉冲扫描码并自动切回原窗口，亦支持后台原子突发 PostMessage；
+- UI 键盘操作可走后台消息；原始键盘与 3D 视角输入等待用户切回游戏，不主动切焦；
 - 与 ChildSessionInteraction 对齐 move_relative / operate 等接口，便于 BasePPTask 透明路由。
 """
 
@@ -16,7 +16,6 @@ from typing import Any, Callable
 
 import win32api
 import win32con
-import win32gui
 
 from ok.device.interaction import PostMessageInteraction
 from ok.device.interaction_methods.keys import (
@@ -33,7 +32,6 @@ from ok.util.logger import Logger
 
 from src.interaction.mouse_blocker import MouseInputBlocker
 from src.interaction.window import (
-    activate_window,
     clamp_to_virtual_screen,
     client_to_screen,
     get_cursor_pos,
@@ -49,7 +47,6 @@ from src.interaction.window import (
     set_cursor_pos,
     unclip_cursor_if_background,
     wake_background_window,
-    yield_for_user_idle,
     yield_for_user_mouse,
 )
 
@@ -108,9 +105,9 @@ class PPInteraction(PostMessageInteraction):
         self._pressed_bg_vks: dict[int, int] = {}
         self._held_mouse_buttons: dict[str, int] = {}
         # Unity 2022.3 + MHYSDKInputSystem 键盘走 Raw Input / SendInput，
-        # 默认使用空闲礼让 + 极短前台扫描码并可按需自动切回原窗口
+        # 原始输入由任务层等待前台就绪，本层只校验，不主动抢焦
         self.foreground_keyboard: bool = True
-        # 是否在借光标与焦脉冲发键前礼让用户的实时键鼠操作
+        # 是否在借光标前礼让用户的实时鼠标操作
         self.yield_user_input: bool = True
         # 后台借光标前是否校验目标点位于工作区安全边界（避开任务栏与屏外）
         self.check_clickable_work_area: bool = True
@@ -194,18 +191,13 @@ class PPInteraction(PostMessageInteraction):
         return allowed
 
     def ensure_foreground(self, *, timeout: float = 1.0, rebind_delay: float = _FOREGROUND_REBIND_DELAY_S) -> bool:
-        """确保游戏窗口成为前台；若刚完成切焦则等待 Unity 重新绑定 Raw Input。"""
+        """仅检查输入前台条件；焦点由用户控制，等待由任务层负责。"""
+        return self.input_ready()
+
+    def input_ready(self) -> bool:
+        """普通桌面原始输入只能发往用户已切回的游戏窗口。"""
         hwnd = self._target_hwnd()
-        if not hwnd:
-            return False
-        if is_foreground(hwnd):
-            return True
-        if not activate_window(hwnd, timeout=timeout):
-            logger.warning(f"置前游戏窗口失败: hwnd={hwnd}")
-            return False
-        if rebind_delay > 0:
-            time.sleep(rebind_delay)
-        return is_foreground(hwnd)
+        return bool(hwnd and is_foreground(hwnd))
 
     def try_activate(self, force: bool = False) -> None:
         """后台唤醒 Unity 窗口消息循环并防范后台 ClipCursor 锁鼠。"""
@@ -345,14 +337,10 @@ class PPInteraction(PostMessageInteraction):
             if move and x >= 0 and y >= 0:
                 if not self._point_allowed_for_borrow(hwnd, abs_x, abs_y):
                     return
-                if (
-                    hold_alt and not is_foreground(hwnd) and self.yield_user_input
-                    and not yield_for_user_idle(hwnd=hwnd)
-                ):
+                if hold_alt and not self.input_ready():
                     return
                 # Unity New Input System 读取实时物理光标，必须借光标再发消息
                 with self._borrowed_cursor(abs_x, abs_y, block=True, restore=True):
-                    previous_foreground = int(win32gui.GetForegroundWindow() or 0) if hold_alt else 0
                     alt_pressed = False
                     try:
                         if hold_alt:
@@ -370,16 +358,8 @@ class PPInteraction(PostMessageInteraction):
                         finally:
                             send_window_message(hwnd, btn_up, 0, lparam)
                     finally:
-                        try:
-                            if alt_pressed:
-                                self.send_key_up("lalt", foreground=True)
-                        finally:
-                            # 先归还焦点，外层光标租约才能在游戏解除锁鼠后还原用户位置。
-                            if (
-                                previous_foreground and previous_foreground != hwnd
-                                and is_foreground(hwnd) and is_valid_window(previous_foreground)
-                            ):
-                                activate_window(previous_foreground, timeout=0.3)
+                        if alt_pressed:
+                            self.send_key_up("lalt", foreground=True)
             else:
                 # 无坐标 / move=False 场景（如后台钓鱼收线）：直接投递消息，不干扰物理鼠标
                 post_window_message(hwnd, win32con.WM_MOUSEMOVE, 0, lparam)
@@ -577,31 +557,11 @@ class PPInteraction(PostMessageInteraction):
         delay: float = 0.005,
         activate: bool = True,
     ) -> bool:
-        """借用前台发送相对视角位移，结束后归还原窗口与光标。"""
+        """只在游戏已处于前台时发送相对视角，不主动切换任何窗口。"""
         with self._input_lock:
-            hwnd = self._target_hwnd()
-            previous_window = 0
-            previous_cursor = None
-            if activate and hwnd and not is_foreground(hwnd):
-                if self.yield_user_input and not yield_for_user_idle(hwnd=hwnd):
-                    return False
-                previous_window = int(win32gui.GetForegroundWindow() or 0)
-                previous_cursor = get_cursor_pos()
-            try:
-                if activate and not self.ensure_foreground():
-                    return False
-                return send_mouse_relative(dx, dy, steps=steps, delay=delay)
-            finally:
-                # 用户已自行切走时保持其选择，不抢回旧窗口或覆盖新的光标位置。
-                if (
-                    previous_window
-                    and is_foreground(hwnd)
-                    and is_valid_window(previous_window)
-                    and activate_window(previous_window, timeout=0.3)
-                ):
-                    unclip_cursor_if_background(hwnd)
-                    if previous_cursor is not None:
-                        set_cursor_pos(*previous_cursor)
+            if not self.input_ready():
+                return False
+            return send_mouse_relative(dx, dy, steps=steps, delay=delay)
 
     def move_relative(self, dx: int, dy: int) -> bool:
         """兼容 ``ChildSessionInteraction.move_relative`` 签名的单步相对移动入口。"""
@@ -617,35 +577,16 @@ class PPInteraction(PostMessageInteraction):
         foreground: bool | None = None,
         restore_focus: bool = False,
     ) -> bool:
-        """发送单次按键脉冲。
-
-        Args:
-            key: 键名（如 ``"esc"``、``"f"``、``"space"``）或虚拟键码。
-            down_time: 按住时长（秒）。
-            foreground: ``None`` 时按 ``self.foreground_keyboard``；传 ``False`` 强制后台原子突发 ``PostMessage``。
-            restore_focus: 仅前台发键有效；若调用前游戏不在前台，先礼让用户空闲，发完后自动切回原窗口。
-        """
+        """发送配对按键；前台通道只检查焦点，后台通道使用窗口消息。"""
         with self._input_lock:
             use_fg = self.foreground_keyboard if foreground is None else bool(foreground)
-            hwnd = self._target_hwnd()
-            prev_fg = 0
-            if use_fg and restore_focus and hwnd and not is_foreground(hwnd):
-                if self.yield_user_input and not yield_for_user_idle(hwnd=hwnd):
-                    return False
-                prev_fg = int(win32gui.GetForegroundWindow() or 0)
+            if not self.send_key_down(key, foreground=use_fg):
+                return False
             try:
-                ok = self.send_key_down(key, foreground=use_fg)
-                if not ok:
-                    return False
-                try:
-                    time.sleep(max(float(down_time), 0.02))
-                finally:
-                    self.send_key_up(key, foreground=use_fg)
-                return True
+                time.sleep(max(float(down_time), 0.02))
             finally:
-                if prev_fg and prev_fg != hwnd and is_valid_window(prev_fg):
-                    time.sleep(0.06)
-                    activate_window(prev_fg, timeout=0.3)
+                self.send_key_up(key, foreground=use_fg)
+            return True
 
     def send_key_down(
         self,
@@ -663,7 +604,7 @@ class PPInteraction(PostMessageInteraction):
             vk = self._resolve_vk(key)
 
             if use_fg:
-                if activate and not self.ensure_foreground():
+                if not self.input_ready():
                     return False
                 if not send_scancode_key(vk, is_up=False):
                     return False

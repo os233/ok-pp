@@ -1,7 +1,7 @@
 """停止、捕获断连及三模式输入释放的故障回归。"""
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -15,6 +15,17 @@ def test_stopped_adapter_never_starts_another_hold():
     adapter = PPInputAdapter(task)
     assert adapter.mouse_down(0) is False
     task.mouse_down_action.assert_not_called()
+
+
+def test_cancelling_a_queued_task_does_not_release_running_tasks_inputs():
+    task = BasePPTask.__new__(BasePPTask)
+    task._held_input_keys = set()
+    task._held_input_buttons = set()
+    interaction = SimpleNamespace(release_all=MagicMock())
+    task._executor = SimpleNamespace(interaction=interaction, current_task=object())
+    with patch("ok.BaseTask.disable"):
+        task.disable()
+    interaction.release_all.assert_not_called()
 
 
 @pytest.mark.parametrize(("method", "args"), [

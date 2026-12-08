@@ -54,6 +54,39 @@ def test_uniform_gray_ground_is_not_a_raised_obstacle():
     assert not analyze_rock_obstacle(frame, ocean_mask=ocean).detected
 
 
+@pytest.mark.parametrize("width", [300, 420, 520])
+def test_gray_ground_ending_at_player_feet_is_not_cut_into_a_fake_rock(width):
+    frame, ocean = _scene(box=(430, 90, width, 380), hsv=(0, 0, 100))
+    assert not analyze_rock_obstacle(frame, ocean_mask=ocean).detected
+
+
+def test_gray_ground_does_not_hide_a_separate_boulder_in_front():
+    frame, ocean = _scene()
+    frame[350:470, 520:760] = (100, 100, 100)
+    assert analyze_rock_obstacle(frame, ocean_mask=ocean).detected
+
+
+@pytest.mark.parametrize("probe_result", ["ocean", "ocean_lost"])
+def test_water_boundary_and_lost_coast_are_not_reported_as_rock_failure(monkeypatch, probe_result):
+    frame, ocean = _scene()
+    runtime = MagicMock(stopped=False)
+    runtime.capture.side_effect = [frame] * 3 + [StopIteration("结束有界探路场景")]
+    runtime._foreground_input.return_value.bindings = {"forward": "w"}
+    monkeypatch.setattr(engine_module, "FishingVision", lambda: SimpleNamespace(tool_tab_ready=False))
+    monkeypatch.setattr(engine_module, "DialogueDetector", lambda: SimpleNamespace(detect=lambda _f: None))
+    monkeypatch.setattr(engine_module, "segment_open_ocean", lambda *_a, **_kw: ocean)
+    monkeypatch.setattr(engine_module, "segment_coastal_scene", lambda *_a, **_kw: (ocean, np.zeros_like(ocean)))
+    monkeypatch.setattr(engine_module, "detect_ocean_side", lambda *_a, **_kw: "right")
+    engine = CoastalFishingEngine()
+    engine._pitch_to_top_down = MagicMock()
+    engine._walk_guarded = MagicMock(return_value=probe_result)
+    engine._try_smooth_turn_with_streak = MagicMock()
+    with pytest.raises(StopIteration, match="结束有界探路场景"):
+        engine.execute(runtime, {"patrol_only": True, "patrol_profile": "contour_2d_walk"})
+    engine._try_smooth_turn_with_streak.assert_not_called()
+    assert not any("石礁掉头失败" in str(call) for call in runtime.log.call_args_list)
+
+
 def test_mirrored_coast_has_same_rock_decision():
     frame, ocean = _scene()
     assert analyze_rock_obstacle(frame[:, ::-1].copy(), ocean_mask=ocean[:, ::-1].copy()).detected
