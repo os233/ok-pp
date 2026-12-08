@@ -66,6 +66,8 @@ class DailyTask(BasePPTask):
             self._runtime = PPRuntime(self, allow_background=True)
             try:
                 for step, method in DAILY_STEPS.items():
+                    if self._runtime.stopped:
+                        break
                     if not self.config.get(step):
                         continue
                     self.info_set("当前步骤", step)
@@ -73,7 +75,7 @@ class DailyTask(BasePPTask):
                     (done if ok else skipped).append(step)
 
                 use_builtin = bool(self.config.get("使用内置公测兑换码", False))
-                if use_builtin or self.redeem_codes():
+                if not self._runtime.stopped and (use_builtin or self.redeem_codes()):
                     self.info_set("当前步骤", "兑换码")
                     self.redeem()
 

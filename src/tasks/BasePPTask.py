@@ -26,6 +26,8 @@ class BasePPTask(BaseTask):
         self._active_time_paused_total: float = 0.0
         self._seen_executor_pause_start: float | None = None
         self._task_pause_started_at: float | None = None
+        self._held_input_keys: set[str] = set()
+        self._held_input_buttons: set[str] = set()
 
     # ==================== 运行模式感知 ====================
 
@@ -69,7 +71,15 @@ class BasePPTask(BaseTask):
     def pause(self):
         if getattr(self, "_task_pause_started_at", None) is None:
             self._task_pause_started_at = time.monotonic()
+        self.release_all_inputs()
         return super().pause()
+
+    def disable(self):
+        """禁用/停止任务时立即释放所有长按键鼠，避免任务退出间隙卡键。"""
+        try:
+            return super().disable()
+        finally:
+            self.release_all_inputs()
 
     def unpause(self):
         started = getattr(self, "_task_pause_started_at", None)
@@ -243,9 +253,9 @@ class BasePPTask(BaseTask):
                 34: "pagedown",
                 35: "end",
                 36: "home",
-                37: "left",
+                37: "arrow_left",
                 38: "up",
-                39: "right",
+                39: "arrow_right",
                 40: "down",
                 45: "insert",
                 46: "delete",
@@ -317,6 +327,7 @@ class BasePPTask(BaseTask):
         if not self.is_child_session_mode and hasattr(interaction, "foreground_keyboard"):
             return bool(interaction.send_key_down(norm, foreground=foreground))
         self.send_key_down(norm)
+        self._held_input_keys.add(norm)
         return True
 
     def key_up_action(
@@ -335,6 +346,7 @@ class BasePPTask(BaseTask):
         if not self.is_child_session_mode and hasattr(interaction, "foreground_keyboard"):
             return bool(interaction.send_key_up(norm, foreground=foreground))
         self.send_key_up(norm)
+        getattr(self, "_held_input_keys", set()).discard(norm)
         return True
 
     def click_mouse_button(
@@ -372,6 +384,7 @@ class BasePPTask(BaseTask):
             interaction.mouse_down(x, y, key=key, move=move)
             return True
         interaction.mouse_down(x, y, key=key)
+        self._held_input_buttons.add(key)
         return True
 
     def mouse_up_action(self, *, key: str = "left") -> bool:
@@ -380,6 +393,7 @@ class BasePPTask(BaseTask):
         if interaction is None:
             return False
         interaction.mouse_up(key=key)
+        getattr(self, "_held_input_buttons", set()).discard(key)
         return True
 
     def input_text_action(self, text: str) -> bool:
@@ -393,11 +407,18 @@ class BasePPTask(BaseTask):
     def release_all_inputs(self) -> None:
         """释放当前可能被交互层按住的所有键盘和鼠标按键，防止退出或异常时卡键。"""
         interaction = self._interaction()
-        if interaction is not None and hasattr(interaction, "release_all"):
-            try:
-                interaction.release_all()
-            except Exception:
-                pass
+        if interaction is None:
+            return
+        if hasattr(interaction, "release_all"):
+            interaction.release_all()
+        else:
+            # 子会话与 Pynput 没有全量释放接口，只归还本任务实际持有的输入。
+            for key in tuple(getattr(self, "_held_input_keys", ())):
+                interaction.send_key_up(key)
+                self._held_input_keys.discard(key)
+            for button in tuple(getattr(self, "_held_input_buttons", ())):
+                interaction.mouse_up(key=button)
+                self._held_input_buttons.discard(button)
 
     def frame_size(self) -> tuple[int, int]:
         """返回当前捕获画面的 ``(width, height)``，未捕获时回退为 ``(1920, 1080)``。"""

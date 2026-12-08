@@ -738,3 +738,59 @@ def test_rdp_view_rebuilds_control_when_stuck_in_connecting_state(monkeypatch):
         view.close()
         view.deleteLater()
         app.processEvents()
+
+
+def test_executor_pause_and_run_bar_f9_stop_onetime_and_release_inputs(monkeypatch):
+    """回归：按 F9 / RunBar 暂停时彻底停掉运行中与排队的单次任务，并立即释放全部键鼠。"""
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    _app = QApplication.instance() or QApplication([])
+    apply_ok_script_patches(include_gui=True)
+
+    from ok import og
+    from ok.task.TaskExecutor import TaskExecutor
+    from ok.ui.qt.shell.run_bar import RunBar, RunState
+
+    release_all = MagicMock()
+    running_task = SimpleNamespace(enabled=True, disable=MagicMock(), unpause=MagicMock())
+    queued_task = SimpleNamespace(enabled=True, disable=MagicMock(), unpause=MagicMock())
+
+    def _disable_running():
+        running_task.enabled = False
+
+    def _disable_queued():
+        queued_task.enabled = False
+
+    running_task.disable.side_effect = _disable_running
+    queued_task.disable.side_effect = _disable_queued
+
+    fake_executor = SimpleNamespace(
+        paused=False,
+        interaction=SimpleNamespace(release_all=release_all),
+        device_manager=SimpleNamespace(interaction=None),
+        onetime_tasks=[running_task, queued_task],
+        onetime_task_queue=[queued_task],
+        current_task=running_task,
+        _wake_executor=MagicMock(),
+        reset_scene=MagicMock(),
+        pause_start=0.0,
+    )
+    fake_executor.stop_current_task = lambda: TaskExecutor.stop_current_task(fake_executor)
+    fake_executor.pause = lambda task=None: TaskExecutor.pause(fake_executor, task=task)
+
+    fake_bar = SimpleNamespace(
+        _compute_state=lambda: RunState("pause", "暂停", task=running_task, queued=1),
+        _state=None,
+        refresh=MagicMock(),
+    )
+
+    with patch.object(og, "executor", fake_executor):
+        RunBar.toggle_executor(fake_bar)
+
+    assert running_task.enabled is False
+    assert queued_task.enabled is False
+    assert fake_executor.onetime_task_queue == []
+    assert fake_executor.paused is True
+    assert release_all.call_count >= 1
+    fake_bar.refresh.assert_called_once()

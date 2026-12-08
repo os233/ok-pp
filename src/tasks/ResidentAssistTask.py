@@ -26,6 +26,7 @@ from src.vision.coastal_vision import CoastalVision, detect_runtime_reticle
 from src.vision.cooking_vision import SAFE_CONTINUE_CLICK, CookingSkipController, CookingVision
 from src.vision.dialogue_pickup_vision import (
     DEFAULT_DIALOGUE_CHOICE_BLACKLIST,
+    DIALOGUE_CLOSING_CHOICE_KEYWORDS,
     PICKUP_LABEL_HARVEST,
     PICKUP_LABEL_PICK,
     PICKUP_LABEL_SNOWBALL,
@@ -262,6 +263,8 @@ class ResidentAssistTask(BasePPTask, TriggerTask):
         self._fp_stalled_sig: np.ndarray | None = None
         self._enc_reject_sig: np.ndarray | None = None
         self._enc_stalled_sig: np.ndarray | None = None
+        self._last_info_snapshot: tuple[int, int, int, int, int] | None = None
+        self._choice_click_retries: int = 0
 
     def enabled_item_keys(self) -> list[str]:
         """返回当前已勾选的常驻辅助子项键名列表。"""
@@ -364,14 +367,37 @@ class ResidentAssistTask(BasePPTask, TriggerTask):
         ocr_hits = runtime.ocr(roi=menu_roi, frame=frame)
         texts = [h.text for h in ocr_hits if isinstance(h.text, str) and h.text.strip()]
         if not texts:
-            next_empty = empty_streak + 1
-            if next_empty < 2:
-                self._choice_cache["empty_streak"] = next_empty
-                return (True, None)
-            self._choice_cache.update({"sig": sig, "matched": None, "empty_streak": 0})
-            return (False, None)
+            self._choice_cache["empty_streak"] = empty_streak + 1
+            return (True, None)
 
-        matched = match_dialogue_choice_blacklist(texts, blacklist)
+        closing_set = set(parse_dialogue_choice_keywords(DIALOGUE_CLOSING_CHOICE_KEYWORDS))
+        # 当首选项为金色任务推进选项（或菜单顶部非退出项、仅底部存在“没什么事/下次再说”等收尾项）时，
+        # 仅核查待点击目标选项与高危功能菜单关键词，防止底部收尾项误拦正常剧情选项。
+        target_box = hit.box
+        target_texts: list[str] = []
+        if target_box is not None:
+            ty, th = target_box[1], target_box[3]
+            for h in ocr_hits:
+                hb = getattr(h, "box", None)
+                if hb and len(hb) == 4:
+                    hcy = hb[1] + hb[3] / 2.0
+                    if (ty - 10) <= hcy <= (ty + th + 10):
+                        target_texts.append(h.text)
+        if not target_texts:
+            # 漏识别目标行时继续扫描，不能把另一行的退出词缓存为当前目标的判定。
+            self._choice_cache["empty_streak"] = empty_streak + 1
+            return (True, None)
+
+        if getattr(hit, "has_gold_choice", False):
+            # 金色任务推进选项仅拦截明确高危操作（且仅检查目标选项自身文本）
+            matched = match_dialogue_choice_blacklist(target_texts, blacklist)
+        else:
+            strict_bl = tuple(kw for kw in blacklist if kw not in closing_set)
+            matched = match_dialogue_choice_blacklist(texts, strict_bl)
+            if matched is None:
+                closing_bl = tuple(kw for kw in blacklist if kw in closing_set)
+                matched = match_dialogue_choice_blacklist(target_texts, closing_bl)
+
         self._choice_cache.update({"sig": sig, "matched": matched, "empty_streak": 0})
         return (matched is not None, matched)
 
@@ -394,11 +420,35 @@ class ResidentAssistTask(BasePPTask, TriggerTask):
     def _mark_cooldown(self, key: str, now: float, duration: float) -> None:
         self._next_allowed[key] = now + max(0.0, float(duration))
 
+    def _advance_dialogue(self, runtime: PPRuntime, foreground: bool, sig: np.ndarray | None) -> bool:
+        """以画面变化确认后台按键效果，持续无响应时改用气泡内点击。"""
+        if not foreground and not self._bg_use_click_fallback:
+            if self._bg_key_last_sig is not None and not self._bubble_text_changed(self._bg_key_last_sig, sig):
+                self._bg_key_stall_count += 1
+            else:
+                self._bg_key_stall_count = 0
+            self._bg_key_last_sig = sig
+            if self._bg_key_stall_count >= 2:
+                self._bg_use_click_fallback = True
+        if not foreground and self._bg_use_click_fallback:
+            return runtime.click(640, 620, post_delay=0.04)
+        return runtime.press_key("skip", post_delay=0.04)
+
     def _update_info_panel(self, enabled_keys: list[str]) -> None:
-        self.info_set("已启用项", f"{len(enabled_keys)}/{len(ASSIST_ITEMS)}")
+        snapshot = (
+            len(enabled_keys),
+            self._counts["dialogue"],
+            self._counts["pickup"],
+            self._counts["reel"],
+            self._counts["claim"],
+        )
+        if snapshot == self._last_info_snapshot:
+            return
+        self._last_info_snapshot = snapshot
+        self.info_set("已启用项", f"{snapshot[0]}/{len(ASSIST_ITEMS)}")
         self.info_set(
             "触发计数",
-            f"对话 {self._counts['dialogue']} · 拾取 {self._counts['pickup']} · 提竿 {self._counts['reel']} · 领奖 {self._counts['claim']}",
+            f"对话 {snapshot[1]} · 拾取 {snapshot[2]} · 提竿 {snapshot[3]} · 领奖 {snapshot[4]}",
         )
 
     def run(self) -> bool:
@@ -476,6 +526,7 @@ class ResidentAssistTask(BasePPTask, TriggerTask):
                         self._typing_acted_at = 0.0
                         self._last_choice_sig = None
                         self._last_choice_at = 0.0
+                        self._choice_click_retries = 0
                         self._bg_key_stall_count = 0
                         self._bg_key_last_sig = None
                         self._bg_use_click_fallback = False
@@ -511,11 +562,24 @@ class ResidentAssistTask(BasePPTask, TriggerTask):
                                         if matched_kw and self._choice_cache.get("logged_kw") != matched_kw:
                                             self._choice_cache["logged_kw"] = matched_kw
                                             runtime.log(
-                                                f"常驻自动对话检测到受保护菜单（命中「{matched_kw}」），已暂停等待手动选择。",
-                                                detail=True,
+                                                f"常驻自动对话检测到受保护菜单（命中「{matched_kw}」），已暂停等待手动选择（可在「常驻辅助策略」关闭保护）。"
                                             )
                                     else:
-                                        d_acted = runtime.click_box(hit.box, post_delay=0.05)
+                                        same_menu_retry = (
+                                            self._last_choice_sig is not None
+                                            and curr_sig is not None
+                                            and not self._bubble_text_changed(self._last_choice_sig, curr_sig)
+                                        )
+                                        self._choice_click_retries = (self._choice_click_retries + 1) if same_menu_retry else 0
+                                        # 首次常规后台/借光标点击；若同一菜单未响应则二次尝试略长按压点击
+                                        bx, by, bw, bh = hit.box
+                                        cx, cy = bx + bw // 2, by + bh // 2
+                                        if self._choice_click_retries >= 1:
+                                            d_acted = bool(
+                                                self.click_720p(cx, cy, down_time=0.07, after_sleep=0.08)
+                                            )
+                                        else:
+                                            d_acted = runtime.click_box(hit.box, post_delay=0.06)
                                         if d_acted:
                                             ts = task_time.monotonic()
                                             self._last_choice_sig = curr_sig
@@ -533,20 +597,7 @@ class ResidentAssistTask(BasePPTask, TriggerTask):
                                     and not self._bubble_text_changed(self._last_teardrop_sig, sig)
                                 )
                                 if not same_td:
-                                    if not foreground and not self._bg_use_click_fallback:
-                                        if self._bg_key_last_sig is not None and not self._bubble_text_changed(
-                                            self._bg_key_last_sig, sig
-                                        ):
-                                            self._bg_key_stall_count += 1
-                                            if self._bg_key_stall_count >= 2:
-                                                self._bg_use_click_fallback = True
-                                        else:
-                                            self._bg_key_stall_count = 0
-                                        self._bg_key_last_sig = sig
-                                    if not foreground and self._bg_use_click_fallback:
-                                        d_acted = runtime.click(640, 620, post_delay=0.04)
-                                    else:
-                                        d_acted = runtime.press_key("skip", post_delay=0.04)
+                                    d_acted = self._advance_dialogue(runtime, foreground, sig)
                                     if d_acted:
                                         ts = task_time.monotonic()
                                         self._last_teardrop_sig = sig
@@ -568,10 +619,7 @@ class ResidentAssistTask(BasePPTask, TriggerTask):
                                     and not self._bubble_text_changed(self._typing_acted_sig, sig)
                                 )
                                 if not closing_same and not already_sped:
-                                    if not foreground and self._bg_use_click_fallback:
-                                        d_acted = runtime.click(640, 620, post_delay=0.04)
-                                    else:
-                                        d_acted = runtime.press_key("skip", post_delay=0.04)
+                                    d_acted = self._advance_dialogue(runtime, foreground, sig)
                                     if d_acted:
                                         ts = task_time.monotonic()
                                         self._typing_acted_sig = sig

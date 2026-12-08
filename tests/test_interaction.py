@@ -4,9 +4,10 @@ from ctypes import wintypes
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
 import win32con
 
-from src.interaction.mouse_blocker import MouseInputBlocker, _LLMHF_INJECTED, _MSLLHOOKSTRUCT
+from src.interaction.mouse_blocker import _LLMHF_INJECTED, _MSLLHOOKSTRUCT, MouseInputBlocker
 from src.interaction.pp_interaction import PPInteraction
 from src.interaction.window import make_key_lparam, make_lparam
 
@@ -226,6 +227,55 @@ def test_move_relative_alias_forwards_to_move_mouse_relative():
     with patch.object(pp, "move_mouse_relative", return_value=True) as mock_rel:
         assert pp.move_relative(12, -8) is True
     mock_rel.assert_called_once_with(12, -8, steps=1, delay=0.0, activate=True)
+
+
+@pytest.mark.parametrize("fail_input", [False, True])
+def test_camera_move_returns_borrowed_focus_and_cursor_even_on_failure(fail_input):
+    """普通桌面相对视角动作借焦后必须归还，失败路径也不能留下游戏前台。"""
+    pp = _make_interaction()
+    pp.yield_user_input = True
+    with (
+        patch.object(pp, "_target_hwnd", return_value=123456),
+        patch.object(pp, "ensure_foreground", return_value=True),
+        patch("src.interaction.pp_interaction.is_foreground", side_effect=[False, True]),
+        patch("src.interaction.pp_interaction.yield_for_user_idle", return_value=True) as idle,
+        patch("src.interaction.pp_interaction.win32gui.GetForegroundWindow", return_value=99999),
+        patch("src.interaction.pp_interaction.get_cursor_pos", return_value=(25, 35)),
+        patch("src.interaction.pp_interaction.is_valid_window", return_value=True),
+        patch("src.interaction.pp_interaction.send_mouse_relative", return_value=True,
+              side_effect=RuntimeError("input failed") if fail_input else None),
+        patch("src.interaction.pp_interaction.activate_window", return_value=True) as activate,
+        patch("src.interaction.pp_interaction.unclip_cursor_if_background") as unclip,
+        patch("src.interaction.pp_interaction.set_cursor_pos") as cursor,
+    ):
+        if fail_input:
+            with pytest.raises(RuntimeError, match="input failed"):
+                pp.move_mouse_relative(12, -8)
+        else:
+            assert pp.move_mouse_relative(12, -8) is True
+    idle.assert_called_once_with(hwnd=123456)
+    activate.assert_called_once_with(99999, timeout=0.3)
+    unclip.assert_called_once_with(123456)
+    cursor.assert_called_once_with(25, 35)
+
+
+def test_camera_move_preserves_users_new_foreground_selection():
+    """用户在借焦期间切走后，不再归还旧焦点或覆盖用户当前光标。"""
+    pp = _make_interaction()
+    pp.yield_user_input = False
+    with (
+        patch.object(pp, "_target_hwnd", return_value=123456),
+        patch.object(pp, "ensure_foreground", return_value=True),
+        patch("src.interaction.pp_interaction.is_foreground", side_effect=[False, False]),
+        patch("src.interaction.pp_interaction.win32gui.GetForegroundWindow", return_value=99999),
+        patch("src.interaction.pp_interaction.get_cursor_pos", return_value=(25, 35)),
+        patch("src.interaction.pp_interaction.send_mouse_relative", return_value=True),
+        patch("src.interaction.pp_interaction.activate_window") as activate,
+        patch("src.interaction.pp_interaction.set_cursor_pos") as cursor,
+    ):
+        assert pp.move_mouse_relative(12, -8) is True
+    activate.assert_not_called()
+    cursor.assert_not_called()
 
 
 def test_release_all_clears_held_keys_and_mouse():

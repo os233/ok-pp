@@ -23,7 +23,7 @@ from src.vision.paths import vision_path
 
 BUBBLE_INTERIOR_ROI = (360, 535, 560, 145)
 QUOTE_ROI = (890, 512, 52, 42)
-CHOICE_ROI = (820, 60, 420, 430)
+CHOICE_ROI = (780, 60, 475, 455)
 ARROW_ROI = (615, 682, 50, 36)
 DOTS_ROI = (605, 662, 70, 33)
 
@@ -49,6 +49,15 @@ PICKUP_LABEL_PICK = "拾取"
 PICKUP_LABEL_HARVEST = "采摘"
 PICKUP_LABEL_SNOWBALL = "拾取雪球"
 DEFAULT_PICKUP_EXACT_LABELS: tuple[str, ...] = (PICKUP_LABEL_PICK,)
+
+# 仅作用于末尾退出项的收尾关键词：避免普通剧情菜单末尾带“没什么事/下次再说”时误拦顶部推进选项
+DIALOGUE_CLOSING_CHOICE_KEYWORDS: tuple[str, ...] = (
+    "没什么事",
+    "有其他的事",
+    "下次再说",
+    "先不了",
+    "再见",
+)
 
 DEFAULT_DIALOGUE_CHOICE_BLACKLIST: tuple[str, ...] = (
     # 友邻日常互动菜单
@@ -85,11 +94,7 @@ DEFAULT_DIALOGUE_CHOICE_BLACKLIST: tuple[str, ...] = (
     "改造",
     "兑换",
     # 常见收尾项
-    "没什么事",
-    "有其他的事",
-    "下次再说",
-    "先不了",
-    "再见",
+    *DIALOGUE_CLOSING_CHOICE_KEYWORDS,
     # 进食确认对话，防止误点继续食用浪费食物
     "继续食用",
     "确定食用",
@@ -424,6 +429,7 @@ class DialogueHit:
     box: tuple[int, int, int, int] | None = None
     choice_count: int = 0
     choice_boxes: tuple[tuple[int, int, int, int], ...] = ()
+    has_gold_choice: bool = False
 
 
 class DialogueDetector:
@@ -509,7 +515,32 @@ class DialogueDetector:
         return float(ink.mean()) >= MIN_BUBBLE_TEXT_RATIO
 
     @staticmethod
-    def _find_choice_pills(frame: np.ndarray) -> list[tuple[int, int, int, int]]:
+    def _has_interaction_keycap(frame: np.ndarray, x: int, y: int, height: int) -> bool:
+        """对话淡出会先恢复世界交互键帽，不能把旁边的 NPC 名称当作选项。"""
+        center_y = y + height // 2
+        crop = frame[max(0, center_y - 13) : center_y + 13, max(0, x - 32) : x - 7]
+        b, g, r = (channel.astype(np.int16) for channel in cv2.split(crop))
+        dark = (
+            (b >= 25) & (b <= 95) & (g >= 30) & (g <= 105) & (r >= 35) & (r <= 115)
+            & ((np.maximum(np.maximum(b, g), r) - np.minimum(np.minimum(b, g), r)) <= 45)
+        )
+        count, _, stats, _ = cv2.connectedComponentsWithStats(dark.astype(np.uint8))
+        for index in range(1, count):
+            kx, ky, kw, kh, area = map(int, stats[index])
+            if not (12 <= kw <= 28 and 12 <= kh <= 28 and area / (kw * kh) >= 0.45):
+                continue
+            patch = crop[ky : ky + kh, kx : kx + kw]
+            ink = np.all(patch > 180, axis=2)
+            if 0.04 <= float(ink.mean()) <= 0.50:
+                return True
+        return False
+
+    @staticmethod
+    def _find_choice_pills_typed(frame: np.ndarray) -> list[tuple[int, int, int, int, int]]:
+        """检测右侧对话选项胶囊，返回 `(priority, x, y, w, h)`（priority=0 为金色任务选项，1 为常规选项）。
+
+        兼容 2~3 字短选项（宽 >= 58px）、1080p 缩放轻微色差及白天亮背景下半透明炭灰叠色。
+        """
         cx, cy, cw, ch = CHOICE_ROI
         roi = frame[cy : cy + ch, cx : cx + cw]
         b = roi[:, :, 0].astype(np.int16)
@@ -517,28 +548,67 @@ class DialogueDetector:
         r = roi[:, :, 2].astype(np.int16)
         found: list[tuple[int, int, int, int, int]] = []
 
-        gold = (np.abs(b - 106) <= 4) & (np.abs(g - 211) <= 4) & (np.abs(r - 244) <= 4)
+        # 1. 金色任务/剧情推进胶囊（标准填充 BGR≈[106, 211, 244]，容差放宽至 ±12 并保留暖金差值约束）
+        gold = (
+            (np.abs(b - 106) <= 12)
+            & (np.abs(g - 211) <= 12)
+            & (np.abs(r - 244) <= 12)
+            & ((r - b) >= 115)
+            & ((g - b) >= 85)
+        )
         count, _, stats, _ = cv2.connectedComponentsWithStats(gold.astype(np.uint8))
         for i in range(1, count):
             x, y, w, h, area = stats[i]
-            if w >= 85 and 30 <= h <= 96 and area / float(w * h) >= 0.50:
+            # 识别区边缘会截断场景物件，残留色块不能作为完整胶囊证据。
+            if x <= 0 or y <= 0 or x + w >= cw or y + h >= ch:
+                continue
+            if w >= 58 and 28 <= h <= 100 and area / float(w * h) >= 0.45:
                 patch = roi[y : y + h, x : x + w]
-                dark = (patch[:, :, 0] < 120) & (patch[:, :, 1] < 120) & (patch[:, :, 2] < 130)
-                if float(dark.mean()) >= 0.015:
+                dark = (patch[:, :, 0] < 125) & (patch[:, :, 1] < 125) & (patch[:, :, 2] < 135)
+                if float(dark.mean()) >= 0.012:
                     found.append((0, int(x + cx), int(y + cy), int(w), int(h)))
 
-        charcoal = (np.abs(b - 42) <= 14) & (np.abs(g - 46) <= 14) & (np.abs(r - 53) <= 14)
+        # 2. 炭灰常规选项胶囊（兼容深色与亮背景半透明叠色后的中性深灰）
+        max_c = np.maximum(np.maximum(b, g), r)
+        min_c = np.minimum(np.minimum(b, g), r)
+        charcoal = (
+            (np.abs(b - 42) <= 14) & (np.abs(g - 46) <= 14) & (np.abs(r - 53) <= 14)
+        ) | (
+            (b >= 22)
+            & (b <= 86)
+            & (g >= 26)
+            & (g <= 90)
+            & (r >= 32)
+            & (r <= 96)
+            & ((max_c - min_c) <= 22)
+        )
         count, _, stats, _ = cv2.connectedComponentsWithStats(charcoal.astype(np.uint8))
         for i in range(1, count):
             x, y, w, h, area = stats[i]
-            if w >= 85 and 30 <= h <= 96 and area / float(w * h) >= 0.50:
+            if x <= 0 or y <= 0 or x + w >= cw or y + h >= ch:
+                continue
+            if w >= 58 and 28 <= h <= 100 and area / float(w * h) >= 0.45:
                 patch = roi[y : y + h, x : x + w]
-                white = (patch[:, :, 0] > 190) & (patch[:, :, 1] > 190) & (patch[:, :, 2] > 190)
-                if float(white.mean()) >= 0.015:
-                    found.append((1, int(x + cx), int(y + cy), int(w), int(h)))
+                white = (patch[:, :, 0] > 185) & (patch[:, :, 1] > 185) & (patch[:, :, 2] > 185)
+                if float(white.mean()) >= 0.012:
+                    gx, gy = int(x + cx), int(y + cy)
+                    # 排除与已检出金色胶囊高度重叠的边界阴影
+                    if any(abs(gx - fx) <= 18 and abs(gy - fy) <= 18 for _, fx, fy, _, _ in found):
+                        continue
+                    found.append((1, gx, gy, int(w), int(h)))
 
+        # 3. 过滤异常孤立散块：同一组胶囊通常右对齐或靠右侧排列（x + w >= 920）
+        found = [
+            item for item in found
+            if (item[1] + item[3]) >= 900
+            and not DialogueDetector._has_interaction_keycap(frame, item[1], item[2], item[4])
+        ]
         found.sort(key=lambda item: (item[0], item[2]))
-        return [(x, y, w, h) for _, x, y, w, h in found]
+        return found
+
+    @classmethod
+    def _find_choice_pills(cls, frame: np.ndarray) -> list[tuple[int, int, int, int]]:
+        return [(x, y, w, h) for _, x, y, w, h in cls._find_choice_pills_typed(frame)]
 
     def _has_waiting_dots(self, frame: np.ndarray) -> bool:
         crop = frame[666:688, 610:672]
@@ -573,8 +643,9 @@ class DialogueDetector:
         quote_scores = self._match_bubble_quote(frame)
         if self._quote_template is not None and quote_scores is None:
             return None
-        pills = self._find_choice_pills(frame)
-        if pills:
+        typed_pills = self._find_choice_pills_typed(frame)
+        if typed_pills:
+            pills = [(x, y, w, h) for _, x, y, w, h in typed_pills]
             return DialogueHit(
                 "choice",
                 f"choice_{len(pills)}",
@@ -583,6 +654,7 @@ class DialogueDetector:
                 box=pills[0],
                 choice_count=len(pills),
                 choice_boxes=tuple(pills),
+                has_gold_choice=(typed_pills[0][0] == 0),
             )
         if self._has_waiting_dots(frame):
             if include_waiting:

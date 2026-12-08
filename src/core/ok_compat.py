@@ -6,7 +6,8 @@
    RDP 硬件 GPU 策略及 RdpView 残留握手态自动重建；
 3. MainWindow 窗口几何：修复最大化状态被 bring_to_front / 双击托盘还原并塌缩至最小尺寸（600x450），
    并将窗口几何保存改为 Qt 主线程防抖定时器；
-4. ConnectionPopover 布局：修复切换截图方式后 OptionCard 垂直压扁，并支持矮窗口内平滑滚动。
+4. ConnectionPopover 布局：修复切换截图方式后 OptionCard 垂直压扁，并支持矮窗口内平滑滚动；
+5. F9 热键与执行器停机：修复按 F9 仅挂起不停止单次任务且未释放按住键鼠（导致角色继续移动或再按 F9 误恢复）的问题。
 
 所有补丁均具备幂等保护；待上游 ok-script 合入对应修复并升级后可按项安全移除。
 """
@@ -18,6 +19,7 @@ import os
 import threading
 import time
 import winreg
+from contextlib import suppress
 from typing import Any
 
 from ok import Logger
@@ -722,6 +724,131 @@ def _patch_connection_popover_layout() -> bool:
     return changed
 
 
+def _release_executor_inputs(executor: Any) -> None:
+    """安全释放当前交互层按住的全部键盘与鼠标按键，防止暂停或停止任务时卡键。"""
+    if executor is None:
+        return
+    task = getattr(executor, "current_task", None)
+    release_task = getattr(task, "release_all_inputs", None)
+    if callable(release_task):
+        release_task()
+        return
+    candidates: list[Any] = []
+    inter = getattr(executor, "interaction", None)
+    if inter is not None:
+        candidates.append(inter)
+    dm = getattr(executor, "device_manager", None)
+    dm_inter = getattr(dm, "interaction", None)
+    if dm_inter is not None and dm_inter not in candidates:
+        candidates.append(dm_inter)
+    for target in candidates:
+        release_fn = getattr(target, "release_all", None)
+        if callable(release_fn):
+            try:
+                release_fn()
+            except Exception as exc:
+                logger.debug("释放交互层按键失败", exc_info=exc)
+
+
+def _patch_executor_stop_and_release() -> bool:
+    """暂停或停止任务时立即释放所有长按键鼠并唤醒睡眠中的执行器，消除卡键与停机延迟。"""
+    from ok.task import TaskExecutor as te_mod
+
+    cls = te_mod.TaskExecutor
+    if _is_patched(cls):
+        return False
+
+    orig_pause = cls.pause
+    orig_stop_current = cls.stop_current_task
+
+    def _patched_pause(self: Any, task: Any = None) -> Any:
+        result = orig_pause(self, task=task)
+        if task is not None or getattr(self, "paused", False):
+            _release_executor_inputs(self)
+        return result
+
+    def _patched_stop_current_task(self: Any) -> Any:
+        try:
+            return orig_stop_current(self)
+        finally:
+            _release_executor_inputs(self)
+            wake_fn = getattr(self, "_wake_executor", None)
+            if callable(wake_fn):
+                with suppress(Exception):
+                    wake_fn()
+
+    cls.pause = _patched_pause
+    cls.stop_current_task = _patched_stop_current_task
+    setattr(cls, _PATCHED_FLAG, True)
+    return True
+
+
+def _patch_run_bar_hotkey_stop() -> bool:
+    """修复 RunBar F9 热键在任务运行期间仅暂停不停止当前单次任务的问题。"""
+    from ok.ui.qt.shell import run_bar as rb_mod
+
+    cls = rb_mod.RunBar
+    if _is_patched(cls):
+        return False
+
+    orig_toggle = cls.toggle_executor
+
+    def _patched_toggle_executor(self: Any) -> None:
+        from ok import og
+
+        state = self._compute_state()
+        self._state = state
+        if state.button == "disabled":
+            return
+
+        executor = getattr(og, "executor", None)
+        if state.button == "cancel":
+            orig_toggle(self)
+            _release_executor_inputs(executor)
+            return
+
+        if state.button == "pause" and executor is not None:
+            onetime_tasks = tuple(getattr(executor, "onetime_tasks", ()) or ())
+            cur_task = getattr(executor, "current_task", None)
+            queue = getattr(executor, "onetime_task_queue", None)
+            has_running_onetime = bool(
+                cur_task is not None and cur_task in onetime_tasks and getattr(cur_task, "enabled", False)
+            )
+            queued_items = list(queue) if queue else []
+            if has_running_onetime or queued_items:
+                # 同步清空待执行单次队列并彻底停掉当前单次任务，避免后续按 F9 时误恢复旧任务
+                for queued_task in queued_items:
+                    if queued_task is cur_task:
+                        continue
+                    disable_fn = getattr(queued_task, "disable", None)
+                    if callable(disable_fn):
+                        with suppress(Exception):
+                            disable_fn()
+                if isinstance(queue, list):
+                    queue.clear()
+                elif hasattr(queue, "clear"):
+                    with suppress(Exception):
+                        queue.clear()
+                stop_fn = getattr(executor, "stop_current_task", None)
+                if callable(stop_fn):
+                    stop_fn()
+                logger.info("快捷键/运行栏已停止当前单次任务并释放全部按键。")
+            pause_fn = getattr(executor, "pause", None)
+            if callable(pause_fn):
+                pause_fn()
+            _release_executor_inputs(executor)
+            refresh_fn = getattr(self, "refresh", None)
+            if callable(refresh_fn):
+                refresh_fn()
+            return
+
+        orig_toggle(self)
+
+    cls.toggle_executor = _patched_toggle_executor
+    setattr(cls, _PATCHED_FLAG, True)
+    return True
+
+
 def apply_ok_script_patches(*, include_gui: bool = True) -> dict[str, bool]:
     """幂等挂载所有 ok-script 3.0.18 运行期兼容补丁，返回各项补丁本次是否新挂载。"""
     results: dict[str, bool] = {}
@@ -729,12 +856,14 @@ def apply_ok_script_patches(*, include_gui: bool = True) -> dict[str, bool]:
     patch_steps: list[tuple[str, Any]] = [
         ("child_session_nonblocking_info", _patch_child_session_window_nonblocking),
         ("child_session_host_and_tab", lambda: _patch_child_session_host_and_tab(include_gui=include_gui)),
+        ("executor_stop_and_release", _patch_executor_stop_and_release),
     ]
     if include_gui:
         patch_steps.extend(
             [
                 ("main_window_geometry", _patch_main_window_geometry),
                 ("connection_popover_layout", _patch_connection_popover_layout),
+                ("run_bar_hotkey_stop", _patch_run_bar_hotkey_stop),
             ]
         )
 
@@ -743,6 +872,6 @@ def apply_ok_script_patches(*, include_gui: bool = True) -> dict[str, bool]:
             results[name] = bool(fn())
         except Exception as exc:
             results[name] = False
-            logger.warning(f"挂载 ok-script 兼容补丁 {name} 失败: {exc}")
+            logger.warning(f"挂载 ok-script 兼容补丁 {name} 失败", exc_info=exc)
 
     return results

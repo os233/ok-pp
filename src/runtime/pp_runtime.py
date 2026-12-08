@@ -47,7 +47,7 @@ ACTION_TO_CONFIG_KEY: dict[str, tuple[str, str]] = {
     "cursor": ("显示鼠标", "lalt"),
     "stow_tool": ("快速收起工具", "r"),
     "slow_walk": ("慢走", "lctrl"),
-    "sprint": ("冲刺", "right"),
+    "sprint": ("冲刺", "lshift"),
     "forward": ("前进", "w"),
     "left": ("向左", "a"),
     "backward": ("后退", "s"),
@@ -113,6 +113,43 @@ def _resolve_button(button: int | str) -> str:
     return _MOUSE_BUTTON_NAMES.get(int(button), "left")
 
 
+def _is_execution_stopped(task: Any) -> bool:
+    """统一判断当前任务或执行器是否已被停止/暂停（兼容 MCP 独占运行与 TaskTestCase 离线单测）。"""
+    executor = getattr(task, "executor", None)
+    if executor is None:
+        return (not bool(getattr(task, "enabled", True))) or bool(getattr(task, "paused", False))
+
+    exit_event = getattr(executor, "exit_event", None)
+    if exit_event is not None and callable(getattr(exit_event, "is_set", None)) and exit_event.is_set():
+        return True
+
+    cur_job = getattr(executor, "current_job", None)
+    if cur_job is not None and bool(getattr(cur_job, "cancel_requested", False)):
+        return True
+
+    is_exec_thread_fn = getattr(executor, "is_executor_thread", None)
+    if callable(is_exec_thread_fn) and not is_exec_thread_fn():
+        # TaskTestCase 在主线程直接调用 task.run() 时，真实 TaskExecutor 默认 paused=True 且 current_task=None
+        if getattr(executor, "current_task", None) is not task:
+            return False
+        return (not bool(getattr(task, "enabled", True))) or bool(getattr(task, "paused", False))
+
+    if not bool(getattr(task, "enabled", True)):
+        return True
+    if bool(getattr(task, "paused", False)):
+        return True
+
+    blocked_fn = getattr(executor, "blocked_by_pause", None)
+    if callable(blocked_fn):
+        return bool(blocked_fn())
+
+    return bool(
+        getattr(executor, "paused", False)
+        and getattr(executor, "exclusive_owner", None) is None
+        and not bool(getattr(executor, "debug_mode", False))
+    )
+
+
 @dataclass(frozen=True)
 class KeyBinding:
     """按键逻辑绑定描述，供寻路与钓鱼巡逻状态机统一复用。"""
@@ -141,7 +178,7 @@ class PPInputAdapter:
             "left": KeyBinding("key", "left"),
             "right": KeyBinding("key", "right"),
             "jump": KeyBinding("key", "jump"),
-            "sprint": KeyBinding("key", "lshift"),
+            "sprint": KeyBinding("key", "sprint"),
             "interact": KeyBinding("key", "interact"),
             "skip": KeyBinding("key", "skip"),
             "tool_ring": KeyBinding("key", "tool_ring"),
@@ -178,7 +215,7 @@ class PPInputAdapter:
 
     @property
     def stopped(self) -> bool:
-        return not bool(getattr(self.task, "enabled", True))
+        return _is_execution_stopped(self.task)
 
     def window_alive(self) -> bool:
         hwnd_adapter = self.task._hwnd_adapter()
@@ -236,7 +273,14 @@ class PPInputAdapter:
         finally:
             self._bg_left_held = False
 
+    def is_mouse_held(self, button: int | str = 0) -> bool:
+        """兼容整数编号（0/1/2）与按钮名（left/right/middle）判断鼠标键是否处于按住态。"""
+        btn = _resolve_button(button)
+        return btn in self.buttons or button in self.buttons
+
     def mouse_down(self, button: int | str = 0) -> bool:
+        if self.stopped:
+            return False
         btn = _resolve_button(button)
         ok = self.task.mouse_down_action(key=btn, move=False)
         if ok:
@@ -246,12 +290,12 @@ class PPInputAdapter:
     def mouse_up(self, button: int | str = 0) -> bool:
         btn = _resolve_button(button)
         self.buttons.discard(btn)
+        self.buttons.discard(button)  # type: ignore[arg-type]
         return self.task.mouse_up_action(key=btn)
 
     def release_mouse(self, button: int | str = 0) -> None:
-        btn = _resolve_button(button)
-        if btn in self.buttons:
-            self.mouse_up(btn)
+        if self.is_mouse_held(button):
+            self.mouse_up(button)
 
     def force_release_mouse(self, button: int | str = 0) -> None:
         btn = _resolve_button(button)
@@ -261,10 +305,14 @@ class PPInputAdapter:
             self._bg_left_held = False
 
     def click_mouse(self, button: int | str = 0, seconds: float = 0.05) -> bool:
+        if self.stopped:
+            return False
         btn = _resolve_button(button)
         return self.task.click_mouse_button(btn, down_time=max(0.02, float(seconds)))
 
     def key_down(self, key: str | int, *, foreground: bool | None = None) -> bool:
+        if self.stopped:
+            return False
         norm = self._resolve_action_key(key)
         if norm in ("left", "right", "middle"):
             return self.mouse_down(norm)
@@ -286,6 +334,8 @@ class PPInputAdapter:
             self.key_up(norm)
 
     def hold(self, key: str | int, seconds: float) -> bool:
+        if self.stopped:
+            return False
         dur = max(0.0, float(seconds))
         if dur <= 0:
             return self.task.send_raw_key(self._resolve_action_key(key), down_time=0.04)
@@ -303,6 +353,9 @@ class PPInputAdapter:
             return
         deadline = task_time.monotonic() + dur
         while task_time.monotonic() < deadline:
+            if self.stopped:
+                self.release()
+                return
             self.check()
             rem = deadline - task_time.monotonic()
             if rem <= 0:
@@ -311,6 +364,8 @@ class PPInputAdapter:
 
     def move_camera(self, dx: int, dy: int, *, steps: int = 1, delay: float = 0.0) -> bool:
         """发送相对视角位移（自动路由至 ChildSession / Pynput / PPInteraction）。"""
+        if self.stopped:
+            return False
         return bool(self.task.move_mouse_relative(int(dx), int(dy), steps=steps, delay=delay))
 
     def face_camera(self) -> dict[str, float]:
@@ -362,17 +417,12 @@ class PPRuntime:
         self.skip_key_override = skip_key_override
         self._input = PPInputAdapter(task, allow_background=allow_background)
         self._last_frame_720p: np.ndarray | None = None
+        self._last_frame_client: np.ndarray | None = None
         self._template_cache: dict[str, np.ndarray | None] = {}
 
     @property
     def stopped(self) -> bool:
-        if not bool(getattr(self.task, "enabled", True)):
-            return True
-        executor = getattr(self.task, "executor", None)
-        exit_event = getattr(executor, "exit_event", None)
-        if exit_event is not None and callable(getattr(exit_event, "is_set", None)) and exit_event.is_set():
-            return True
-        return False
+        return _is_execution_stopped(self.task)
 
     @property
     def is_child_session_mode(self) -> bool:
@@ -392,8 +442,26 @@ class PPRuntime:
         return self._input
 
     def sleep(self, seconds: float) -> None:
-        if seconds > 0:
-            task_time.sleep(float(seconds))
+        dur = max(0.0, float(seconds))
+        if dur <= 0:
+            return
+        if self.stopped:
+            self._input.release()
+            return
+        if dur <= 0.08:
+            task_time.sleep(dur)
+            if self.stopped:
+                self._input.release()
+            return
+        deadline = task_time.monotonic() + dur
+        while True:
+            if self.stopped:
+                self._input.release()
+                return
+            rem = deadline - task_time.monotonic()
+            if rem <= 0:
+                return
+            task_time.sleep(min(0.05, rem))
 
     def log(self, text: str, *, detail: bool = False, ui_text: str | None = None) -> None:
         msg = text if ui_text is None else ui_text
@@ -423,12 +491,8 @@ class PPRuntime:
             and type(capture_method).__name__ == "ImageCaptureMethod"
             and not any(getattr(capture_method, "images", None) or ())
         )
-        if is_empty_image_capture or (callable(can_capture) and not can_capture()):
-            raw = getattr(self.task, "frame", None)
-        else:
+        if not is_empty_image_capture and not (callable(can_capture) and not can_capture()):
             raw = self.task.next_frame()
-            if raw is None:
-                raw = getattr(self.task, "frame", None)
 
         norm = normalize_frame_720p(raw)
         if norm is None:
@@ -436,6 +500,7 @@ class PPRuntime:
                 raise RuntimeError("未获取到有效游戏画面")
             return np.zeros((720, 1280, 3), dtype=np.uint8)
         self._last_frame_720p = norm
+        self._last_frame_client = raw
         return norm
 
     def click(
@@ -447,6 +512,8 @@ class PPRuntime:
         hold_alt: bool = False,
         key: str = "left",
     ) -> bool:
+        if self.stopped:
+            return False
         ok = self.task.click_720p(x, y, hold_alt=hold_alt, key=key, after_sleep=post_delay)
         return bool(ok)
 
@@ -458,6 +525,8 @@ class PPRuntime:
         return self.click(x + w // 2, y + h // 2, post_delay=post_delay)
 
     def move(self, x: int, y: int) -> bool:
+        if self.stopped:
+            return False
         cx, cy = self.task.scale_720p_to_client(x, y)
         interaction = self.task._interaction()
         if interaction is None or not hasattr(interaction, "move"):
@@ -476,6 +545,8 @@ class PPRuntime:
         end_hold_ms: int = 300,
         post_delay: float = 0.35,
     ) -> bool:
+        if self.stopped:
+            return False
         return bool(
             self.task.swipe_720p(
                 x1,
@@ -499,6 +570,8 @@ class PPRuntime:
         step_interval: float = 0.025,
         post_delay: float = 0.25,
     ) -> bool:
+        if self.stopped:
+            return False
         return bool(
             self.task.scroll_720p(
                 x,
@@ -519,6 +592,8 @@ class PPRuntime:
         allow_brief_focus: bool = False,
     ) -> bool:
         """发送单次按键脉冲：在普通桌面后台支持纯后台与空闲礼让焦脉冲自动归还双通道。"""
+        if self.stopped:
+            return False
         if target == "skip" and self.skip_key_override:
             target = self.skip_key_override
         norm = self._input._resolve_action_key(target)
@@ -551,6 +626,8 @@ class PPRuntime:
         return self._input.hold(target, seconds)
 
     def input_text(self, text: str) -> bool:
+        if self.stopped:
+            return False
         return self.task.input_text_action(text)
 
     def move_camera(self, dx: int, dy: int, *, steps: int = 1, delay: float = 0.0) -> bool:
@@ -568,12 +645,19 @@ class PPRuntime:
         if image is None:
             return []
         rx, ry, rw, rh = (int(roi[0]), int(roi[1]), int(roi[2]), int(roi[3]))
-        rx = max(0, min(1279, rx))
-        ry = max(0, min(719, ry))
-        x2 = max(rx + 1, min(1280, rx + rw))
-        y2 = max(ry + 1, min(720, ry + rh))
+        x2, y2 = min(1280, rx + rw), min(720, ry + rh)
+        rx, ry = max(0, rx), max(0, ry)
+        if rw <= 0 or rh <= 0 or x2 <= rx or y2 <= ry:
+            return []
 
-        # 直接在 720p 图像上通过比例坐标调用 ok-script 的 ocr(frame=image)，避免分辨率二次缩放误差
+        # 框架的 OCR 调试框采用捕获像素；送入同尺寸图像，再仅将业务结果转回参考坐标。
+        cw, ch = self.task.frame_size()
+        if image is self._last_frame_720p and self._last_frame_client is not None:
+            image = self._last_frame_client
+        elif frame is not None and frame.shape[:2] == (ch, cw):
+            image = frame
+        if (image.shape[1], image.shape[0]) != (cw, ch):
+            image = cv2.resize(image, (cw, ch), interpolation=cv2.INTER_LINEAR)
         raw_boxes = (
             self.task.ocr(
                 x=rx / 1280.0,
@@ -581,6 +665,7 @@ class PPRuntime:
                 to_x=x2 / 1280.0,
                 to_y=y2 / 720.0,
                 frame=image,
+                target_height=720,
                 log=False,
             )
             or []
@@ -594,10 +679,12 @@ class PPRuntime:
                 continue
             if patterns and not any(p.search(text) for p in patterns):
                 continue
-            bx = int(getattr(item, "x", 0))
-            by = int(getattr(item, "y", 0))
-            bw = int(getattr(item, "width", 0))
-            bh = int(getattr(item, "height", 0))
+            bx = round(item.x * 1280 / cw)
+            by = round(item.y * 720 / ch)
+            right = round((item.x + item.width) * 1280 / cw)
+            bottom = round((item.y + item.height) * 720 / ch)
+            bx, by = max(rx, bx), max(ry, by)
+            bw, bh = min(x2, right) - bx, min(y2, bottom) - by
             conf = float(getattr(item, "confidence", 1.0) or 1.0)
             if bw > 0 and bh > 0:
                 hits.append(OCRHit(text=text, box=(bx, by, bw, bh), score=conf))

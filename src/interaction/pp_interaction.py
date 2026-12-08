@@ -82,6 +82,8 @@ _KEY_ALIASES = {
     "pageup": "PRIOR",
     "pagedown": "NEXT",
     "del": "DELETE",
+    "arrow_left": "LEFT",
+    "arrow_right": "RIGHT",
 }
 
 _MOUSE_MSG_MAP = {
@@ -343,13 +345,23 @@ class PPInteraction(PostMessageInteraction):
             if move and x >= 0 and y >= 0:
                 if not self._point_allowed_for_borrow(hwnd, abs_x, abs_y):
                     return
+                if (
+                    hold_alt and not is_foreground(hwnd) and self.yield_user_input
+                    and not yield_for_user_idle(hwnd=hwnd)
+                ):
+                    return
                 # Unity New Input System 读取实时物理光标，必须借光标再发消息
                 with self._borrowed_cursor(abs_x, abs_y, block=True, restore=True):
-                    if hold_alt:
-                        alt_lp = make_key_lparam(win32con.VK_MENU, is_up=False, alt_down=True)
-                        post_window_message(hwnd, win32con.WM_SYSKEYDOWN, win32con.VK_MENU, alt_lp)
-                        time.sleep(0.04)
+                    previous_foreground = int(win32gui.GetForegroundWindow() or 0) if hold_alt else 0
+                    alt_pressed = False
                     try:
+                        if hold_alt:
+                            # 游戏的光标模式读取真实 Alt 状态，仅发窗口消息不能解锁 HUD 点击。
+                            alt_pressed = self.send_key_down("lalt", foreground=True)
+                            if not alt_pressed:
+                                return
+                            time.sleep(0.04)
+                            self._move_cursor_tracked(abs_x, abs_y)
                         send_window_message(hwnd, win32con.WM_MOUSEMOVE, 0, lparam)
                         time.sleep(_HOVER_SETTLE_S)
                         send_window_message(hwnd, btn_down, btn_mk, lparam)
@@ -358,9 +370,16 @@ class PPInteraction(PostMessageInteraction):
                         finally:
                             send_window_message(hwnd, btn_up, 0, lparam)
                     finally:
-                        if hold_alt:
-                            alt_up = make_key_lparam(win32con.VK_MENU, is_up=True, alt_down=False)
-                            post_window_message(hwnd, win32con.WM_SYSKEYUP, win32con.VK_MENU, alt_up)
+                        try:
+                            if alt_pressed:
+                                self.send_key_up("lalt", foreground=True)
+                        finally:
+                            # 先归还焦点，外层光标租约才能在游戏解除锁鼠后还原用户位置。
+                            if (
+                                previous_foreground and previous_foreground != hwnd
+                                and is_foreground(hwnd) and is_valid_window(previous_foreground)
+                            ):
+                                activate_window(previous_foreground, timeout=0.3)
             else:
                 # 无坐标 / move=False 场景（如后台钓鱼收线）：直接投递消息，不干扰物理鼠标
                 post_window_message(hwnd, win32con.WM_MOUSEMOVE, 0, lparam)
@@ -558,11 +577,31 @@ class PPInteraction(PostMessageInteraction):
         delay: float = 0.005,
         activate: bool = True,
     ) -> bool:
-        """发送相对鼠标位移以转动 3D 视角（非 ChildSession 下需窗口位于前台）。"""
+        """借用前台发送相对视角位移，结束后归还原窗口与光标。"""
         with self._input_lock:
-            if activate and not self.ensure_foreground():
-                return False
-            return send_mouse_relative(dx, dy, steps=steps, delay=delay)
+            hwnd = self._target_hwnd()
+            previous_window = 0
+            previous_cursor = None
+            if activate and hwnd and not is_foreground(hwnd):
+                if self.yield_user_input and not yield_for_user_idle(hwnd=hwnd):
+                    return False
+                previous_window = int(win32gui.GetForegroundWindow() or 0)
+                previous_cursor = get_cursor_pos()
+            try:
+                if activate and not self.ensure_foreground():
+                    return False
+                return send_mouse_relative(dx, dy, steps=steps, delay=delay)
+            finally:
+                # 用户已自行切走时保持其选择，不抢回旧窗口或覆盖新的光标位置。
+                if (
+                    previous_window
+                    and is_foreground(hwnd)
+                    and is_valid_window(previous_window)
+                    and activate_window(previous_window, timeout=0.3)
+                ):
+                    unclip_cursor_if_background(hwnd)
+                    if previous_cursor is not None:
+                        set_cursor_pos(*previous_cursor)
 
     def move_relative(self, dx: int, dy: int) -> bool:
         """兼容 ``ChildSessionInteraction.move_relative`` 签名的单步相对移动入口。"""

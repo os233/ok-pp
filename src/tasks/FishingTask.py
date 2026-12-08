@@ -387,11 +387,11 @@ class FishingTask(BasePPTask):
                                 gold_casts += 1
                         else:
                             adapter.check()
-                            _set_left_hold(adapter, True)
+                            _set_left_hold(adapter, True, allow_background=True)
                             try:
                                 adapter.wait(cast_hold, restore=False)
                             finally:
-                                _set_left_hold(adapter, False)
+                                _set_left_hold(adapter, False, allow_background=True)
 
                         cast_confirm_deadline = task_time.monotonic() + 2.2
                         cast_confirmed = not vision.tool_tab_ready

@@ -110,6 +110,9 @@ class QuickAssistTab(CustomTab):
         self._group_badges: dict[str, Pill] = {}
         self._quick_buttons: list[tuple[type, Button, Pill]] = []
         self._preview_chips: list[QWidget] = []
+        self._last_preview_sig: tuple[bool, tuple[str, ...]] | None = None
+        self._cached_stats_key: tuple[str, int, int] | None = None
+        self._cached_stats_doc: dict[str, Any] = {}
 
         self._build_ui()
 
@@ -136,11 +139,6 @@ class QuickAssistTab(CustomTab):
         ex = self._get_executor()
         if ex is None:
             return None
-        getter = getattr(ex, "get_task_by_class", None)
-        if callable(getter):
-            task = getter(ResidentAssistTask)
-            if task is not None:
-                return task
         for t in getattr(ex, "trigger_tasks", ()) or ():
             if isinstance(t, ResidentAssistTask):
                 return t
@@ -150,11 +148,6 @@ class QuickAssistTab(CustomTab):
         ex = self._get_executor()
         if ex is None:
             return None
-        getter = getattr(ex, "get_task_by_class", None)
-        if callable(getter):
-            task = getter(cls)
-            if task is not None:
-                return task
         for pool in (getattr(ex, "onetime_tasks", ()), getattr(ex, "trigger_tasks", ())):
             for t in pool or ():
                 if isinstance(t, cls):
@@ -355,6 +348,7 @@ class QuickAssistTab(CustomTab):
             child.setStyleSheet(f"QFrame#assistItemTile {{ background: {ctrl}; border: 1px solid {bd}; border-radius: 8px; }}")
         for child in self.quick_card.findChildren(QFrame, "quickTaskTile"):
             child.setStyleSheet(f"QFrame#quickTaskTile {{ background: {surf_alt}; border: 1px solid {bd}; border-radius: 10px; }}")
+        self._last_preview_sig = None
         self._rebuild_preview_chips()
 
     # ==================== 双向同步与交互动作 ====================
@@ -445,15 +439,21 @@ class QuickAssistTab(CustomTab):
         master_on = self.master_switch.isChecked()
         state_prefix = "运行中" if master_on else "已勾选"
         self.enabled_count_pill.setText(f"{state_prefix} {total_on}/{len(ASSIST_ITEMS)}")
+        self._last_preview_sig = None
         self._rebuild_preview_chips()
 
     def _rebuild_preview_chips(self) -> None:
+        active_specs = [s for s in ASSIST_ITEMS if self._item_switches[s.key].isChecked()]
+        sig = (bool(theme.is_dark()), tuple(s.key for s in active_specs))
+        if sig == self._last_preview_sig:
+            return
+        self._last_preview_sig = sig
+
         for w in self._preview_chips:
             self.preview_flow.removeWidget(w)
             w.deleteLater()
         self._preview_chips.clear()
 
-        active_specs = [s for s in ASSIST_ITEMS if self._item_switches[s.key].isChecked()]
         accent = brand_green()
         if not active_specs:
             empty = QLabel("当前未勾选任何常驻辅助项", self.preview_container)
@@ -481,7 +481,7 @@ class QuickAssistTab(CustomTab):
         if _is_task_active(task):
             stop_task(task)
         else:
-            start_task(task)
+            start_task(task, self)
         self._refresh_quick_buttons()
 
     def _refresh_quick_buttons(self) -> None:
@@ -505,8 +505,17 @@ class QuickAssistTab(CustomTab):
             f"距{next_label}（{market.next_time_label}）刷价还有 {market_rem}",
         )
 
-        # 今日渔获汇总
-        stats = load_fishing_stats(root=self._stats_root)
+        # 今日渔获汇总（按文件 mtime/size 缓存，避免每秒重复读盘）
+        stats_path = (self._stats_root / "fishing_stats.json") if self._stats_root is not None else Path("configs") / "fishing_stats.json"
+        try:
+            st = stats_path.stat()
+            cache_key = (str(stats_path), int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            cache_key = (str(stats_path), 0, 0)
+        if cache_key != self._cached_stats_key:
+            self._cached_stats_doc = load_fishing_stats(root=self._stats_root)
+            self._cached_stats_key = cache_key
+        stats = self._cached_stats_doc
         day_doc = (stats.get("days") or {}).get(day_str) or {}
         day_summary = day_doc.get("summary") or {}
         today_catches = int(day_summary.get("catches") or 0)

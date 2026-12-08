@@ -24,12 +24,58 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from src.vision.coastal_ai import get_coastal_segmenter, get_fish_detector, get_reticle_classifier
+from src.vision.coastal_ai import analyze_pier_obstacle, get_coastal_segmenter, get_fish_detector, get_reticle_classifier
 from src.vision.paths import vision_path
 
 
 COAST_RED_LINE_ROI = (80, 100, 1120, 480)
 PLAYER_SCREEN_CENTER = (640.0, 420.0)
+
+
+@dataclass(frozen=True)
+class RockObstacleState:
+    """最俯视画面中侵入前行通道的近岸石礁证据，像素均为 720p。"""
+
+    detected: bool
+    area_px: int = 0
+    near_px: int = 0
+    box: tuple[int, int, int, int] | None = None
+
+
+def analyze_rock_obstacle(
+    frame: np.ndarray, *, ocean_mask: np.ndarray, pier_mask: np.ndarray | None = None,
+) -> RockObstacleState:
+    """只将足够大、接近角色且侵入前行通道的非海水灰蓝实体视为障碍。"""
+    # 码头伞棚不属于木板掩码，但仍会呈现灰色实体；已有码头证据时由专用绕行策略接管。
+    if pier_mask is not None and analyze_pier_obstacle(pier_mask).detected:
+        return RockObstacleState(False)
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    hue, saturation, value = cv2.split(hsv)
+    stone_color = ((saturation <= 75) | ((hue >= 95) & (hue <= 125) & (saturation <= 165)))
+    mask = (stone_color & (value >= 25) & (value <= 210) & (ocean_mask == 0)).astype(np.uint8)
+    if pier_mask is not None:
+        mask[pier_mask > 0] = 0
+    gray_ground_continues = float(mask[480:540, 520:760].mean()) >= 0.60
+    # 限制在世界场景内，排除任务栏、远景及角色头顶；脚下地面不参与前方障碍判定。
+    mask[:90] = 0
+    mask[345:] = 0
+    mask[:, :380] = 0
+    mask[:, 900:] = 0
+    mask[315:, 590:690] = 0
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    best = RockObstacleState(False)
+    for label in range(1, count):
+        x, y, width, height, area = map(int, stats[label])
+        if area < 6000 or width < 90 or height < 65:
+            continue
+        # 同色材质铺满前方且延续到身后时更像平坦灰地，不能仅凭灰色占比触发掉头。
+        if gray_ground_continues and area >= (900 - 380) * (345 - 90) * 0.75:
+            continue
+        near_px = int(np.count_nonzero(labels[250:335, 520:760] == label))
+        if near_px >= 1800 and area > best.area_px:
+            best = RockObstacleState(True, area, near_px, (x, y, width, height))
+    return best
 
 _BOBBER_SCALES = (0.80, 0.88, 0.96, 1.0, 1.08, 1.16)
 _BOBBER_MATCH_THRESHOLD = 0.56
@@ -2582,6 +2628,21 @@ def detect_fish_shadows(
     return candidates
 
 
+def coastal_forward_progress(prev: np.ndarray, curr: np.ndarray, *, ocean_side: str) -> tuple[float, float]:
+    """返回岸景配准置信度与前向净位移，横向滑动不能充当前行证据。"""
+    x0, x1 = (700, 900) if ocean_side == "left" else (380, 580)
+    # 排除左侧任务文字、角色与右侧工具 HUD，避免固定 UI 或角色动画支配配准峰。
+    before = cv2.cvtColor(prev[130:580, x0:x1], cv2.COLOR_BGR2GRAY).astype(np.float32)
+    after = cv2.cvtColor(curr[130:580, x0:x1], cv2.COLOR_BGR2GRAY).astype(np.float32)
+    if float(before.std()) < 1.0 or float(after.std()) < 1.0:
+        return 0.0, 0.0
+    before -= before.mean()
+    after -= after.mean()
+    window = cv2.createHanningWindow((before.shape[1], before.shape[0]), cv2.CV_32F)
+    (_dx, dy), response = cv2.phaseCorrelate(before, after, window)
+    return float(response), float(dy)
+
+
 def coastal_scene_motion(
     prev: np.ndarray | None,
     curr: np.ndarray,
@@ -3189,6 +3250,56 @@ class CoastalVision:
         if red_hit is not None:
             return red_hit
 
+        # 半透明红圈在夜间叠色后饱和度下降；放宽候选时仍要求模型确认，避免把场景暖色当成落点。
+        if ret_ai is not None:
+            muted_red = (
+                ((hsv[:, :, 0] <= 10) | (hsv[:, :, 0] >= 170))
+                & (hsv[:, :, 1] >= 90)
+                & (hsv[:, :, 2] >= 130)
+            ).astype(np.uint8) * 255
+            muted_red[hud > 0] = 0
+            muted_hit, muted_oversized = _scan_red_mask(muted_red, require_ai=True)
+            if muted_hit is not None:
+                return muted_hit
+            had_oversized = had_oversized or muted_oversized
+
+            # 灯笼等红色场景物可与外环粘连；用独立中心标记定位，再核查模型与周围虚线环。
+            cores = cv2.morphologyEx(
+                muted_red, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)),
+            )
+            count, _, core_stats, centers = cv2.connectedComponentsWithStats(cores)
+            seeds = [
+                index for index in range(1, count)
+                if 8 <= core_stats[index, cv2.CC_STAT_WIDTH] <= 28
+                and 6 <= core_stats[index, cv2.CC_STAT_HEIGHT] / vertical_scale <= 24
+                and 25 <= core_stats[index, cv2.CC_STAT_AREA] <= 260 * vertical_scale
+            ]
+            seeds.sort(key=lambda index: core_stats[index, cv2.CC_STAT_AREA], reverse=True)
+            for index in seeds[:6]:
+                center_x, center_y = (round(value) for value in centers[index])
+                classification = ret_ai.classify(bgr, center_x, center_y, vertical_scale=vertical_scale)
+                if classification is None or classification.label != "red" or classification.confidence < 0.90:
+                    continue
+                best_hits = 0
+                for radius_x in (24, 28, 32, 36, 40):
+                    for aspect in (0.60, 0.75, 0.90):
+                        radius_y = radius_x * aspect * vertical_scale
+                        hits = 0
+                        for cos_theta, sin_theta in zip(_RED_COS, _RED_SIN):
+                            point_x = round(center_x + radius_x * float(cos_theta))
+                            point_y = round(center_y + radius_y * float(sin_theta))
+                            if 0 <= point_x < w and 0 <= point_y < h:
+                                hits += bool(np.any(muted_red[
+                                    max(0, point_y - 2):point_y + 3, max(0, point_x - 2):point_x + 3,
+                                ]))
+                        best_hits = max(best_hits, hits)
+                if best_hits >= 16:
+                    return CastReticle(
+                        state="red", cx=center_x, cy=center_y, score=classification.confidence,
+                        coverage=best_hits / len(_RED_COS), transitions=0,
+                        inner_bright=int(core_stats[index, cv2.CC_STAT_AREA]),
+                    )
+
         # Sunset/warm-sand fallback: when large warm orange-red sand merges with the thin crimson
         # reticle into an oversized connected component, isolate locally prominent thin red strokes
         # via morphological top-hat and require AI confirmation to prevent false positives.
@@ -3340,7 +3451,7 @@ def aim_and_cast_reticle(
     def _detect_reticle(img: np.ndarray, hint: tuple[int, int] | None = None) -> CastReticle | None:
         return detect_runtime_reticle(coastal, runtime, img, hint_xy=hint)
 
-    set_left_hold(adapter, True, allow_background=False)
+    set_left_hold(adapter, True, allow_background=True)
     try:
         runtime.sleep(max(0.18, min(0.25, fallback_hold_s)))
         aim_deadline = task_time.monotonic() + timeout_s
@@ -4057,7 +4168,7 @@ def aim_and_cast_reticle(
                             last_red_frame = chk
                             last_red_xy = (r_chk.cx, r_chk.cy)
     finally:
-        set_left_hold(adapter, False, allow_background=False)
+        set_left_hold(adapter, False, allow_background=True)
 
     if runtime.stopped:
         return AimResult("stopped", last_frame, drop_xy)

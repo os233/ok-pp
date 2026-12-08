@@ -138,3 +138,32 @@ def test_fishing_report_tab_renders_daily_and_overview_filters(qapp, tmp_path):
         assert len(tab._rank_rows) == 3
 
     tab.close()
+
+
+def test_quick_assist_tab_starts_task_with_parent_and_avoids_verbose_getter(qapp, tmp_path):
+    """回归：点击快捷启动按钮必须传递 parent=self 给 start_task，且不调用刷日志的 get_task_by_class。"""
+    from unittest.mock import MagicMock, patch
+
+    from src.gui import quick_assist_tab as qat_mod
+    from src.tasks.FishingTask import FishingTask
+
+    fake_fishing = FishingTask.__new__(FishingTask)
+    fake_fishing._enabled = False
+    fake_fishing.running = False
+
+    get_by_cls_spy = MagicMock(side_effect=AssertionError("不应调用刷日志的 get_task_by_class"))
+    tab = qat_mod.QuickAssistTab(stats_root=tmp_path)
+    tab.executor = SimpleNamespace(
+        onetime_tasks=[fake_fishing],
+        trigger_tasks=[],
+        get_task_by_class=get_by_cls_spy,
+    )
+    try:
+        with patch.object(qat_mod, "start_task") as mock_start, patch.object(qat_mod, "stop_task") as mock_stop:
+            tab._refresh_dynamic_state()
+            tab._toggle_quick_task(FishingTask)
+            mock_start.assert_called_once_with(fake_fishing, tab)
+            mock_stop.assert_not_called()
+        assert get_by_cls_spy.call_count == 0
+    finally:
+        tab.close()

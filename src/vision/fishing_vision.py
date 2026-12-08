@@ -480,7 +480,7 @@ def format_harvest_summary(
     """Format caught fish counts into a concise human-readable log summary, marking purple/gold fish."""
     if not counts:
         return ""
-    from fish_rarity import resolve_fish_rarity
+    from src.core.fish_rarity import resolve_fish_rarity
 
     rarity_hints = fish_rarity or {}
 
@@ -1076,8 +1076,8 @@ class FishingVision:
 
         candidates = sorted(
             (
-                (math.hypot(int(item[0][2]) - int(item[0][0]), int(item[0][3]) - int(item[0][1])), tuple(int(v) for v in item[0]))
-                for item in lines
+                (math.hypot(int(item[2]) - int(item[0]), int(item[3]) - int(item[1])), tuple(int(v) for v in item))
+                for item in lines.reshape(-1, 4)
             ),
             reverse=True,
         )
@@ -1219,6 +1219,17 @@ class FishingVision:
         return cls.detect_red_line(frame, region=region) is not None
 
 
+def _is_left_mouse_held(adapter) -> bool:
+    """兼容整数编号（0）与字符串按钮名（"left"）判断鼠标左键是否处于按住状态。"""
+    checker = getattr(adapter, "is_mouse_held", None)
+    if callable(checker):
+        return bool(checker(0))
+    buttons = getattr(adapter, "buttons", None)
+    if not buttons:
+        return False
+    return 0 in buttons or "left" in buttons
+
+
 def set_left_hold(adapter, held: bool, *, allow_background: bool = False) -> bool:
     """Idempotently hold or release Left Mouse without cursor warping.
 
@@ -1227,7 +1238,7 @@ def set_left_hold(adapter, held: bool, *, allow_background: bool = False) -> boo
     `allow_background=True`.
     """
     if not held:
-        if 0 in adapter.buttons:
+        if _is_left_mouse_held(adapter):
             adapter.release_mouse(0)
         if hasattr(adapter, "bg_left_up"):
             adapter.bg_left_up()
@@ -1236,16 +1247,16 @@ def set_left_hold(adapter, held: bool, *, allow_background: bool = False) -> boo
     if adapter.foreground():
         if hasattr(adapter, "bg_left_up"):
             adapter.bg_left_up()
-        if 0 not in adapter.buttons:
-            adapter.mouse_down(0)
+        if not _is_left_mouse_held(adapter):
+            return bool(adapter.mouse_down(0))
         return True
 
     if allow_background and adapter.capturable() and hasattr(adapter, "bg_left_down"):
-        if 0 in adapter.buttons:
+        if _is_left_mouse_held(adapter):
             adapter.release_mouse(0)
         return bool(adapter.bg_left_down())
 
-    if 0 in adapter.buttons:
+    if _is_left_mouse_held(adapter):
         adapter.release_mouse(0)
     if hasattr(adapter, "bg_left_up"):
         adapter.bg_left_up()
@@ -1787,6 +1798,10 @@ def run_reel_loop(
     finally:
         set_left_hold(adapter, False, allow_background=allow_background)
 
+    # 断线、收空竿也会回到空闲 HUD；必须看到渔获提示才计入成功。
+    if outcome == "caught" and not toast_scored:
+        outcome = "timeout"
+
     return ReelResult(
         outcome=outcome,
         red_events=red_events,
@@ -1909,7 +1924,7 @@ def _is_map_blocking(runtime, frame) -> bool:
     if not is_map_overlay_frame(frame):
         return False
     if callable(getattr(runtime, "find_text", None)):
-        from navigation.beacon_nav import _is_map_open
+        from src.navigation.beacon_nav import _is_map_open
 
         return bool(_is_map_open(runtime, frame))
     return True
@@ -1943,7 +1958,7 @@ def dismiss_fishing_blocking_popup(
     Intended to be called only when the normal fishing HUD is missing/blocked (e.g. startup
     or unexpected HUD/pose loss during 06:00 server reset), so normal gameplay incurs 0 OCR cost.
     """
-    from food_vision import dismiss_overeat_confirm
+    from src.vision.food_vision import dismiss_overeat_confirm
 
     curr = runtime.capture() if frame is None else frame
     if curr is None:

@@ -48,7 +48,9 @@ from src.vision.coastal_vision import (
     RECAST_SEARCH_RADIUS_PX,
     reacquire_nearby_fish,
     analyze_coastline,
+    analyze_rock_obstacle,
     coastal_scene_motion,
+    coastal_forward_progress,
     detect_fish_shadows,
     detect_ocean_side,
     extend_ocean_with_surf,
@@ -905,7 +907,7 @@ class CoastalFishingEngine:
                 detect_dialogue=detector.detect,
                 detect_reticle=detect_reticle,
                 reel_timeout=reel_timeout,
-                allow_background=False,
+                allow_background=True,
                 red_line_bounds=COAST_RED_LINE_ROI,
             )
             reel_outcome = reel_result.outcome
@@ -1043,7 +1045,8 @@ class CoastalFishingEngine:
         t0 = task_time.monotonic()
         try:
             for b in bindings:
-                adapter._down(b)
+                if not adapter._down(b):
+                    return "stopped"
                 pressed.append(b)
             for step_i in range(max_steps):
                 if runtime.stopped:
@@ -1136,20 +1139,32 @@ class CoastalFishingEngine:
         adapter.release()
         scan_sign = -1 if last_ocean_side == "left" else 1
 
-        def _align_side_on_ocean(frame, ocean_mask) -> str:
-            side = detect_ocean_side(frame, ocean_mask=ocean_mask)
-            if side is not None:
-                return side
-            # Ocean is centered directly ahead/behind: turn ~90 deg away from last_ocean_side
-            # so the deep water sits cleanly along our flank.
-            for _ in range(3):
+        def _align_side_on_ocean() -> str | None:
+            # 看见海不等于已对齐可行走岸线；不能用上一次的海侧代替本次识别失败。
+            for attempt in range(4):
                 if runtime.stopped:
-                    return last_ocean_side
+                    return None
+                frame = runtime.capture()
+                ocean_mask, _ = segment_coastal_scene(frame, tracker=tracker)
+                side = detect_ocean_side(frame, ocean_mask=ocean_mask)
+                if side is not None:
+                    coast = analyze_coastline(
+                        frame, side, desired_offset_px=desired_offset_px, ocean_mask=ocean_mask,
+                    )
+                    if (
+                        coast.has_ahead_coast
+                        and coast.steer_err_x is not None
+                        and abs(coast.steer_err_x) <= 185.0
+                        and coast.front_ocean_ratio < 0.55
+                        and coast.inland_ocean_ratio < 0.18
+                        and not analyze_rock_obstacle(frame, ocean_mask=ocean_mask).detected
+                    ):
+                        return side
+                if attempt == 3:
+                    break
                 runtime.move_camera(-scan_sign * 240, 0)
                 runtime.sleep(0.08)
-            chk_f = runtime.capture()
-            chk_oc, _ = segment_coastal_scene(chk_f, tracker=tracker)
-            return detect_ocean_side(chk_f, ocean_mask=chk_oc) or last_ocean_side
+            return None
 
         def _scan_360() -> tuple[str | None, bool]:
             for _ in range(12):
@@ -1175,11 +1190,9 @@ class CoastalFishingEngine:
                         )
                         if runtime.stopped:
                             return (None, False)
-                        f2 = runtime.capture()
-                        oc2, _ = segment_coastal_scene(f2, tracker=tracker)
-                        if float(np.mean(oc2 > 0)) >= 0.05:
-                            f, oc = f2, oc2
-                    return (_align_side_on_ocean(f, oc), True)
+                    side = _align_side_on_ocean()
+                    if side is not None:
+                        return (side, True)
             return (None, False)
 
         # 1. Clean in-place 360-degree camera scan first.
@@ -1201,7 +1214,9 @@ class CoastalFishingEngine:
             if updated_name:
                 self._cached_player_name = updated_name
             if map_ok and map_side is not None:
-                return (map_side, True)
+                side = _align_side_on_ocean()
+                if side is not None:
+                    return (side, True)
             if runtime.stopped:
                 return (None, False)
 
@@ -1219,7 +1234,9 @@ class CoastalFishingEngine:
                 oc_turn, _ = segment_coastal_scene(f_turn, tracker=tracker)
                 if float(np.mean(oc_turn > 0)) >= 0.05:
                     self._pitch_to_top_down(runtime, adapter, steps=3, dy_step=160)
-                    return (_align_side_on_ocean(f_turn, oc_turn), True)
+                    side = _align_side_on_ocean()
+                    if side is not None:
+                        return (side, True)
 
             walk_res = self._walk_guarded(
                 runtime,
@@ -1233,10 +1250,10 @@ class CoastalFishingEngine:
             if walk_res == "stopped" or runtime.stopped:
                 return (None, False)
             if walk_res == "ocean":
-                f_hit = runtime.capture()
-                oc_hit, _ = segment_coastal_scene(f_hit, tracker=tracker)
                 self._pitch_to_top_down(runtime, adapter, steps=3, dy_step=160)
-                return (_align_side_on_ocean(f_hit, oc_hit), True)
+                side = _align_side_on_ocean()
+                if side is not None:
+                    return (side, True)
             if walk_res == "stalled":
                 # Blocked by a boulder/tree/fence: immediately back off and sidestep around it.
                 self._walk_guarded(
@@ -1262,10 +1279,10 @@ class CoastalFishingEngine:
                 if strafe_res == "stopped" or runtime.stopped:
                     return (None, False)
                 if strafe_res == "ocean":
-                    f_hit = runtime.capture()
-                    oc_hit, _ = segment_coastal_scene(f_hit, tracker=tracker)
                     self._pitch_to_top_down(runtime, adapter, steps=3, dy_step=160)
-                    return (_align_side_on_ocean(f_hit, oc_hit), True)
+                    side = _align_side_on_ocean()
+                    if side is not None:
+                        return (side, True)
 
         return (None, False)
 
@@ -1851,6 +1868,7 @@ class CoastalFishingEngine:
            camera never spins 360 deg back into the same dead end.
         """
         adapter.release()
+        self._last_turnaround_found_coast = False
         new_side = "right" if old_ocean_side == "left" else "left"
         inland_key = "right" if old_ocean_side == "left" else "left"
         # Turn toward the old ocean side (left when old ocean was on left, right when on right):
@@ -1985,7 +2003,11 @@ class CoastalFishingEngine:
                     desired_offset_px=desired_offset_px,
                     ocean_mask=steer_ocean,
                 )
-                if coast.has_ahead_coast and coast.steer_err_x is not None:
+                heading_clear = (
+                    detect_ocean_side(frame, ocean_mask=steer_ocean) == new_side
+                    and not analyze_rock_obstacle(frame, ocean_mask=ocean).detected
+                )
+                if heading_clear and coast.has_ahead_coast and coast.steer_err_x is not None:
                     score = (
                         abs(coast.steer_err_x)
                         + 320.0 * max(0.0, coast.inland_ocean_ratio - 0.10)
@@ -2017,7 +2039,9 @@ class CoastalFishingEngine:
                             ocean_mask=steer_ocean2,
                         )
                         if (
-                            coast2.has_ahead_coast
+                            detect_ocean_side(frame2, ocean_mask=steer_ocean2) == new_side
+                            and not analyze_rock_obstacle(frame2, ocean_mask=ocean2).detected
+                            and coast2.has_ahead_coast
                             and coast2.steer_err_x is not None
                             and abs(coast2.steer_err_x) <= 185.0
                             and coast2.front_ocean_ratio < 0.58
@@ -2033,8 +2057,24 @@ class CoastalFishingEngine:
                 runtime.move_camera(-turn_sign * step_dx, 0)
                 runtime.sleep(0.06)
 
-        self._last_turnaround_found_coast = bool(locked or best_step is not None)
         self._pitch_to_top_down(runtime, adapter, steps=3, dy_step=160)
+        if not runtime.stopped and (locked or best_step is not None):
+            post_frame = runtime.capture()
+            post_ocean = segment_open_ocean(post_frame, tracker=tracker)
+            post_steer = extend_ocean_with_surf(post_frame, post_ocean)
+            post_coast = analyze_coastline(
+                post_frame, new_side, desired_offset_px=desired_offset_px, ocean_mask=post_steer,
+            )
+            # 候选评分不能证明掉头成功；压俯角后必须仍有反向岸线，且前行通道已经清空。
+            self._last_turnaround_found_coast = bool(
+                detect_ocean_side(post_frame, ocean_mask=post_steer) == new_side
+                and post_coast.has_ahead_coast
+                and post_coast.steer_err_x is not None
+                and abs(post_coast.steer_err_x) <= 185.0
+                and post_coast.front_ocean_ratio < 0.58
+                and post_coast.inland_ocean_ratio < 0.18
+                and not analyze_rock_obstacle(post_frame, ocean_mask=post_ocean).detected
+            )
         side_cn = "右侧" if new_side == "right" else "左侧"
         if not self._last_turnaround_found_coast:
             runtime.log("掉头环顾暂未看到深海，准备启动绕障寻海恢复。", detail=True)
@@ -2479,6 +2519,10 @@ class CoastalFishingEngine:
         turnarounds = 0
         pier_bypasses = 0
         pier_seen_ticks = 0
+        rock_seen_ticks = 0
+        rock_last_seen_at = 0.0
+        rock_turn_cooldown_until = 0.0
+        rock_probe_cooldown_until = 0.0
         pier_bypass_cooldown_until = 0.0
         ever_saw_coast = False
         sprint_sync = _PatrolSprintSync(runtime, adapter)
@@ -3215,6 +3259,90 @@ class CoastalFishingEngine:
                         return True
                     return _do_turnaround(sample_frame=sample_frame, _streak_updated=True)
 
+                # 石礁是陆地类，不能依赖木码头掩码或运动差分；先刹停再以连续帧确认。
+                rock_state = analyze_rock_obstacle(frame, ocean_mask=ocean, pier_mask=pier_mask)
+                if rock_state.detected and now >= max(rock_turn_cooldown_until, rock_probe_cooldown_until):
+                    _sync_sprint(frame, now, want=False)
+                    if walking:
+                        adapter._up(fwd_b)
+                        walking = False
+                    rock_seen_ticks = rock_seen_ticks + 1 if now - rock_last_seen_at <= 1.0 else 1
+                    rock_last_seen_at = now
+                    if rock_seen_ticks < 2:
+                        runtime.sleep(0.08)
+                        continue
+                    rock_seen_ticks = 0
+                    # 灰沙与岩体会共享颜色，必须确认短距前行受阻，不能只凭颜色让角色反复折返。
+                    probe_started = task_time.monotonic()
+                    probe = self._walk_guarded(
+                        runtime, adapter, ("forward",), 0.48, ocean_side=ocean_side,
+                        tracker=adaptive_tracker, stop_if_ocean_lost=True, stall_confirm_ticks=2,
+                    )
+                    if probe == "stopped" or runtime.stopped:
+                        return False
+                    walk_time += max(0.0, task_time.monotonic() - probe_started)
+                    if probe == "done":
+                        response, forward_px = coastal_forward_progress(
+                            frame, runtime.capture(), ocean_side=ocean_side,
+                        )
+                        if response >= 0.40 and forward_px <= 1.0:
+                            probe = "stalled"
+                    if probe == "done":
+                        # 保留探路前的里程计，低置信度配准仍可由原有长时间前向停滞守护接管。
+                        rock_probe_cooldown_until = task_time.monotonic() + 2.0
+                        continue
+                    prev_motion_frame = None
+                    place_history.clear()
+                    place_warned = False
+                    stall_ticks = 0
+                    if probe == "ocean_lost":
+                        runtime.log("确认石礁候选时丢失海岸，停止巡逻以避免继续盲走。")
+                        stop_reason = "石礁掉头失败"
+                        break
+                    runtime.log(
+                        f"前行通道检测到石礁（实体 {rock_state.area_px}px，近端 {rock_state.near_px}px），停止前进并掉头。"
+                    )
+                    old_rock_side = ocean_side
+                    if not _turn_with_smooth_fallback(sample_frame=frame, label="前方石礁"):
+                        stop_reason = "石礁掉头失败"
+                        break
+                    post_frame = runtime.capture()
+                    post_ocean, post_pier = segment_coastal_scene(post_frame, tracker=adaptive_tracker)
+                    post_steer = extend_ocean_with_surf(post_frame, post_ocean, pier_mask=post_pier)
+                    post_coast = analyze_coastline(
+                        post_frame, ocean_side, desired_offset_px=desired_offset_px, ocean_mask=post_steer,
+                    )
+                    if (
+                        ocean_side == old_rock_side
+                        or detect_ocean_side(post_frame, ocean_mask=post_steer) != ocean_side
+                        or not post_coast.has_ahead_coast
+                        or post_coast.steer_err_x is None
+                        or abs(post_coast.steer_err_x) > 215.0
+                        # 远景海水不等于脚前不可走，沿用平滑掉头的近端走廊边界。
+                        or _ahead_corridor_water_ratio(post_steer) > 0.28
+                        or post_coast.inland_ocean_ratio >= 0.18
+                    ):
+                        stop_reason = "石礁掉头失败"
+                        break
+                    if analyze_rock_obstacle(post_frame, ocean_mask=post_ocean, pier_mask=post_pier).detected:
+                        post_probe = self._walk_guarded(
+                            runtime, adapter, ("forward",), 0.48, ocean_side=ocean_side,
+                            tracker=adaptive_tracker, stop_if_ocean_lost=True, stall_confirm_ticks=2,
+                        )
+                        if post_probe != "done" or runtime.stopped:
+                            stop_reason = "石礁掉头失败"
+                            break
+                        response, forward_px = coastal_forward_progress(
+                            post_frame, runtime.capture(), ocean_side=ocean_side,
+                        )
+                        if response < 0.40 or forward_px <= 1.0:
+                            stop_reason = "石礁掉头失败"
+                            break
+                    runtime.log("石礁掉头复核通过，前行通道已清空，继续沿反方向巡逻。", detail=True)
+                    rock_turn_cooldown_until = task_time.monotonic() + 2.0
+                    continue
+                rock_seen_ticks = 0
+
                 # 6.5. Proactive wooden-pier bypass: steer inland around approaching piers before bumping & stalling.
                 # Enabled in both legacy and 2D contour modes so raised wooden piers/stairs/posts are bypassed
                 # cleanly inland instead of hugging the L-shaped stair corner too tightly.
@@ -3753,7 +3881,7 @@ class CoastalFishingEngine:
             sprint_sync.last_toggled_frame = None
             if stats_tracker is not None:
                 stats_tracker.finish(
-                    status="stopped" if runtime.stopped else "completed",
+                    status="stopped" if runtime.stopped else ("failed" if stop_reason == "石礁掉头失败" else "completed"),
                     stop_reason=stop_reason or ("手动停止" if runtime.stopped else ""),
                     casts=casts,
                     catches=catches,
@@ -3770,6 +3898,10 @@ class CoastalFishingEngine:
                 )
 
             adapter.release()
+
+        if stop_reason == "石礁掉头失败":
+            runtime.log("石礁掉头未通过岸线核验，已释放输入并停止巡逻。")
+            return False
 
         if patrol_only:
             runtime.log(
