@@ -12,6 +12,12 @@ from src.tasks._coastal_fishing_engine import CoastalFishingEngine
 from src.vision.coastal_vision import analyze_rock_obstacle, coastal_forward_progress
 
 
+@pytest.fixture(autouse=True)
+def _start_at_verified_coast(monkeypatch):
+    """石礁用例从已就绪海岸起步；街市转场由独立起步回归覆盖。"""
+    monkeypatch.setattr(CoastalFishingEngine, "_prepare_start_location", lambda *_args, **_kwargs: True)
+
+
 def _scene(box=(430, 160, 300, 160), *, hsv=(107, 140, 100)):
     frame = np.full((720, 1280, 3), (65, 90, 120), np.uint8)
     ocean = np.zeros((720, 1280), np.uint8)

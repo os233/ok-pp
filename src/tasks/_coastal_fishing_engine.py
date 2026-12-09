@@ -34,12 +34,14 @@ from collections import Counter
 import numpy as np
 
 from src.core.fishing_stats import FishingSessionTracker
+from src.navigation.beacon_nav import is_in_bazaar
 from src.navigation.map_return import return_to_coast_via_map
 from src.navigation.smooth_turn import SmoothTurnConfig, SmoothTurnServo
 from src.runtime.pp_runtime import KeyBinding as Binding
 from src.runtime.pp_runtime import PPInputAdapter as ForegroundInput
 from src.runtime.pp_runtime import PPRuntime as Runtime
 from src.runtime.task_clock import task_time
+from src.tasks.ClaimTasks import _is_main_hud
 from src.vision.coastal_ai import analyze_pier_obstacle
 from src.vision.coastal_vision import (
     COAST_RED_LINE_ROI,
@@ -2583,6 +2585,35 @@ class CoastalFishingEngine:
         )
         return (not runtime.stopped) and res == "done"
 
+    def _prepare_start_location(self, runtime: Runtime, *, allow_map_return: bool) -> bool:
+        """街市不能使用本星地图；仅在用户启用自动返海时先离开并确认本星大世界。"""
+        if runtime.stopped:
+            return False
+        frame = runtime.capture()
+        if not is_in_bazaar(runtime, frame):
+            return True
+        if not allow_map_return:
+            runtime.log("当前位于星空街市，请启用起步自动返海以返回本星，或使用「星空街市绕桥自动钓鱼」。")
+            return False
+
+        leave = runtime.find_text("离开", roi=(820, 5, 110, 80), frame=frame, exact=True)
+        if leave is None:
+            runtime.log("未识别到街市「离开」按钮，自动返海停止。")
+            return False
+        runtime._foreground_input().release()
+        runtime.log("当前位于星空街市，先离开返回本星，再自动寻找海岸。")
+        if not runtime.click(*leave.center, hold_alt=True, post_delay=0.8):
+            return False
+        for _ in runtime.task.loop(time_out=30.0, yield_frame=False, raise_if_time_out=False, interval=0.3):
+            if runtime.stopped:
+                return False
+            frame = runtime.capture()
+            if _is_main_hud(runtime, frame) and not is_in_bazaar(runtime, frame):
+                runtime.log("已确认返回本星大世界，继续自动返海。")
+                return True
+        runtime.log("离开街市后未能确认返回本星大世界，自动返海停止。")
+        return False
+
     def execute(self, runtime: Runtime, params: dict | None = None) -> bool:
         params = dict(params or {})
         fishing_vision = FishingVision()
@@ -2869,6 +2900,8 @@ class CoastalFishingEngine:
             )
 
         try:
+            if not self._prepare_start_location(runtime, allow_map_return=allow_start_map_return):
+                return False
             # Auto-equip fishing rod via Tab tool wheel if holding another tool at startup.
             if not patrol_only and not ensure_fishing_rod_equipped(runtime, adapter, fishing_vision):
                 return False
