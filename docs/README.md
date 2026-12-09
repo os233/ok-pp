@@ -12,6 +12,7 @@
 | 理解三种模式与焦点、输入边界 | [后台运行与 ChildSession](background-and-child-session.md) |
 | 使用 Skills、MCP、热重载与实机验收 | [AI 自动化与开发闭环](ai-automation.md) |
 | 理解 Ruff 配置与统一质量检查 | [Ruff 开发规范](ruff.md) |
+| 安装与维护 Dependabot、CodeRabbit、Sonar 及 CI 覆盖率 | [仓库自动化与代码质量配置](repository-automation.md) |
 | 追踪框架已知问题及兼容处理 | [ok-script 上游问题](ok-script-upstream-issues.md) |
 | 查询特定日期的验收证据 | [阶段记录索引](records/README.md) |
 
