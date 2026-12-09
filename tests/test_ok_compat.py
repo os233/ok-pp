@@ -8,6 +8,7 @@ import time
 import winreg
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Self
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -79,7 +80,7 @@ class _FakeRegKey:
         self.path = path
         self.closed = False
 
-    def __enter__(self) -> _FakeRegKey:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:
@@ -284,9 +285,8 @@ def test_startup_guard_disables_and_restores_registry_startup_folder_and_tasks(t
         guard.restore()
 
     # 恢复后：新增的注册表项被删除，计划任务恢复启用，原有 AlreadyDisabled 保持不动
-    with fake_reg.OpenKey(fake_reg.HKEY_CURRENT_USER, policy_path) as k:
-        with pytest.raises(FileNotFoundError):
-            fake_reg.QueryValueEx(k, "DisableCurrentUserRun")
+    with fake_reg.OpenKey(fake_reg.HKEY_CURRENT_USER, policy_path) as k, pytest.raises(FileNotFoundError):
+        fake_reg.QueryValueEx(k, "DisableCurrentUserRun")
     with fake_reg.OpenKey(fake_reg.HKEY_CURRENT_USER, approved_path) as k:
         with pytest.raises(FileNotFoundError):
             fake_reg.QueryValueEx(k, "ClashVerge.lnk")
@@ -318,9 +318,8 @@ def test_startup_guard_crash_recovery_respects_user_manual_change():
     assert restore_pending_startup_guard(backup_path=DEFAULT_BACKUP_PATH, reg_module=fake_reg, task_store=tasks) is True
     with fake_reg.OpenKey(fake_reg.HKEY_CURRENT_USER, policy_path) as k:
         assert fake_reg.QueryValueEx(k, "DisableCurrentUserRun")[0] == 2
-    with fake_reg.OpenKey(fake_reg.HKEY_LOCAL_MACHINE, policy_path) as k:
-        with pytest.raises(FileNotFoundError):
-            fake_reg.QueryValueEx(k, "DisableLocalMachineRun")
+    with fake_reg.OpenKey(fake_reg.HKEY_LOCAL_MACHINE, policy_path) as k, pytest.raises(FileNotFoundError):
+        fake_reg.QueryValueEx(k, "DisableLocalMachineRun")
     assert tasks.states[r"\ProxyAuto"] is True
 
 
@@ -403,9 +402,8 @@ def test_fault_tolerant_startup_guard_rolls_back_partial_writes_on_mid_init_erro
         task_store=_ExplodingStore(),
     )
     assert guard._restored is True
-    with fake_reg.OpenKey(fake_reg.HKEY_CURRENT_USER, policy_path) as k:
-        with pytest.raises(FileNotFoundError):
-            fake_reg.QueryValueEx(k, "DisableCurrentUserRun")
+    with fake_reg.OpenKey(fake_reg.HKEY_CURRENT_USER, policy_path) as k, pytest.raises(FileNotFoundError):
+        fake_reg.QueryValueEx(k, "DisableCurrentUserRun")
 
 
 # ==================== 2. ChildSessionWindow 非阻塞补丁测试 ====================

@@ -8,12 +8,12 @@
 
 from __future__ import annotations
 
-from collections import Counter
-from datetime import datetime
 import os
-from pathlib import Path
 import threading
 import time
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -361,8 +361,7 @@ def _recompute_totals(days: dict[str, dict[str, Any]]) -> dict[str, Any]:
 
             if duration >= 180 and catches >= 3:
                 cph = round(catches / (duration / 3600.0), 1)
-                if cph > best_cph:
-                    best_cph = cph
+                best_cph = max(best_cph, cph)
 
             stamp = entry.get("ended_at") or entry.get("updated_at") or started
             bucket = by_mode.setdefault(mode, _empty_mode_bucket())
@@ -540,7 +539,7 @@ def try_upsert_fishing_session(**kwargs: Any) -> bool:
     """容错落盘包装，确保统计 I/O 异常绝不中断钓鱼主流程。"""
     try:
         return upsert_fishing_session(**kwargs)
-    except Exception:
+    except OSError:
         return False
 
 
@@ -587,7 +586,7 @@ class FishingSessionTracker:
         self.radiant_fish: Counter[str] = Counter()
 
     def _elapsed_secs(self) -> int:
-        return max(1, int(round(time.monotonic() - self._start_mono)))
+        return max(1, round(time.monotonic() - self._start_mono))
 
     def note_catch_radiant(self, fish_name: str | None = None) -> None:
         self.radiant_catches += 1

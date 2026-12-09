@@ -13,11 +13,11 @@
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 import json
 import os
 import re
 import time as wall_time
+from ctypes import wintypes
 from typing import Any
 
 import cv2
@@ -34,18 +34,15 @@ from src.vision.claim_assist import (
     ENCYCLOPEDIA_HEADER_ROI,
     ENCYCLOPEDIA_MAIN_BADGE_ROI,
     ENCYCLOPEDIA_RETURN_PT,
-    FOOTPRINTS_DAILY_HINT_ROI,
     FOOTPRINTS_HEADER_KEYWORDS,
     FOOTPRINTS_HEADER_ROI,
     FOOTPRINTS_HUD_ENTRY_ROI,
-    FOOTPRINTS_TOP_TABS_ROI,
     claim_encyclopedia_category_page,
     claim_encyclopedia_collection_value_page,
     claim_footprints_current_page,
     dismiss_reward_popup,
     encyclopedia_main_target,
     find_gift_badges_roi,
-    has_reward_popup,
     is_encyclopedia_bar_expanded,
     is_encyclopedia_main_header,
 )
@@ -163,11 +160,8 @@ def _load_bgr(*parts: str) -> np.ndarray | None:
 
 
 def _safe_capture(runtime: PPRuntime) -> np.ndarray | None:
-    """安全抓帧：若当前无可用游戏画面（如离线单测）返回 ``None`` 而非抛异常。"""
-    try:
-        frame = runtime.capture(stop_on_bad_frame=False)
-    except Exception:
-        return None
+    """无可用游戏画面时返回 ``None``，取消信号与内部异常仍交由任务执行器处理。"""
+    frame = runtime.capture(stop_on_bad_frame=False)
     if frame is None or not hasattr(frame, "shape") or frame.size == 0:
         return None
     # 全黑空占位帧视作未获取到真实游戏画面
@@ -428,7 +422,7 @@ def load_builtin_redeem_codes() -> list[str]:
         return []
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except Exception:
+    except (OSError, UnicodeError, json.JSONDecodeError):
         return []
     raw = data.get("codes") if isinstance(data, dict) else data
     if not isinstance(raw, list):
@@ -687,15 +681,15 @@ def run_claim_footprints(runtime: PPRuntime) -> bool:
                 opened_via_shortcut = (
                     runtime.wait_for_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, timeout=2.0) is not None
                 )
-            if not opened_via_shortcut:
-                if runtime.click_text("络米足迹", roi=FOOTPRINTS_HUD_ENTRY_ROI, post_delay=1.0) is not None:
-                    opened_via_shortcut = (
-                        runtime.wait_for_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, timeout=2.5)
-                        is not None
-                    )
-        if not opened_via_shortcut:
-            if _ensure_phone_open(runtime):
-                runtime.click_text("络米足迹", roi=PHONE_APPS_ROI, post_delay=1.0)
+            if (not opened_via_shortcut) and (
+                runtime.click_text("络米足迹", roi=FOOTPRINTS_HUD_ENTRY_ROI, post_delay=1.0) is not None
+            ):
+                opened_via_shortcut = (
+                    runtime.wait_for_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, timeout=2.5)
+                    is not None
+                )
+        if not opened_via_shortcut and _ensure_phone_open(runtime):
+            runtime.click_text("络米足迹", roi=PHONE_APPS_ROI, post_delay=1.0)
         if runtime.wait_for_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, timeout=4.0) is None:
             runtime.log("未能打开「足迹手册」，已安全返回。")
             _finish_phone_subpage(runtime)
@@ -955,8 +949,8 @@ def run_redeem_codes(
         try:
             if borrowed_clip_prior != borrowed_clip_code and _get_clipboard_text() == borrowed_clip_code:
                 _set_clipboard_text(borrowed_clip_prior)
-        except Exception:
-            pass
+        except OSError as exc:
+            runtime.log(f"归还剪贴板失败: {exc}", detail=True)
         finally:
             borrowed_clip_prior = None
             borrowed_clip_code = None

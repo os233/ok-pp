@@ -11,14 +11,14 @@ from src.interaction.pp_interaction import PPInteraction
 
 
 @pytest.mark.parametrize("fail_click", [False, True])
-def test_alt_click_releases_modifier_before_cursor_without_switching_focus(monkeypatch, fail_click):
+def test_alt_click_releases_modifier_and_restores_focus_before_cursor(monkeypatch, fail_click):
     interaction = PPInteraction(SimpleNamespace(), SimpleNamespace(hwnd=123, visible_monitors=[]))
     interaction.yield_user_input = False
     interaction._target_hwnd = lambda: 123
     interaction._resolve_coords = lambda *_a: (10, 20, 110, 220, 42)
     interaction._point_allowed_for_borrow = lambda *_a: True
     interaction._move_cursor_tracked = MagicMock()
-    foreground = [123]
+    foreground = [456]
     cleanup = []
 
     @contextmanager
@@ -34,6 +34,8 @@ def test_alt_click_releases_modifier_before_cursor_without_switching_focus(monke
     monkeypatch.setattr(module, "wake_background_window", lambda _h: True)
     monkeypatch.setattr(module, "is_foreground", lambda h: foreground[0] == h)
     monkeypatch.setattr(module, "is_valid_window", lambda _h: True)
+    monkeypatch.setattr(module.win32gui, "GetForegroundWindow", lambda: foreground[0])
+    monkeypatch.setattr(module, "activate_window", lambda h, **_k: foreground.__setitem__(0, h))
     monkeypatch.setattr(module.time, "sleep", lambda _s: None)
     monkeypatch.setattr(module, "post_window_message", MagicMock())
     send = MagicMock(side_effect=RuntimeError("click failed") if fail_click else None)
@@ -46,11 +48,11 @@ def test_alt_click_releases_modifier_before_cursor_without_switching_focus(monke
         interaction.click(10, 20, hold_alt=True)
     interaction.send_key_down.assert_called_once_with("lalt", foreground=True)
     interaction.send_key_up.assert_called_once_with("lalt", foreground=True)
-    assert cleanup == [("alt_up", 123), ("cursor", 123)]
-    assert foreground[0] == 123
+    assert cleanup == [("alt_up", 123), ("cursor", 456)]
+    assert foreground[0] == 456
 
 
-def test_alt_click_rejects_background_raw_modifier(monkeypatch):
+def test_alt_click_yields_when_user_is_active(monkeypatch):
     interaction = PPInteraction(SimpleNamespace(), SimpleNamespace(hwnd=123, visible_monitors=[]))
     interaction.yield_user_input = True
     interaction._target_hwnd = lambda: 123
@@ -60,6 +62,7 @@ def test_alt_click_rejects_background_raw_modifier(monkeypatch):
     interaction.send_key_down = MagicMock()
     monkeypatch.setattr(module, "wake_background_window", lambda _h: True)
     monkeypatch.setattr(module, "is_foreground", lambda _h: False)
+    monkeypatch.setattr(module, "yield_for_user_idle", lambda **_k: False)
     interaction.click(10, 20, hold_alt=True)
     interaction._borrowed_cursor.assert_not_called()
     interaction.send_key_down.assert_not_called()

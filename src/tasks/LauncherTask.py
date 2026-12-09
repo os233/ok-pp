@@ -23,11 +23,13 @@ import win32gui
 import win32process
 from ok import TaskDisabledException, communicate, og
 from ok.child_session.protocol import AgentError
+from ok.child_session.win_api import current_session_id
 from ok.util.process import execute
 from qfluentwidgets import FluentIcon
 
 from src.config import GAME_EXE, GAME_HWND_CLASS, launch_option
 from src.core.game_locator import LAUNCHER_WINDOW_EXES, resolve_launch_target
+from src.core.google_play_sessions import GooglePlaySessionError, prepare_google_play_session
 from src.interaction.window import capture_window_client_bgr, click_window_bg, per_monitor_dpi
 from src.tasks.BasePPTask import BasePPTask
 
@@ -132,7 +134,7 @@ def _get_client_size(hwnd: int) -> tuple[int, int]:
         with per_monitor_dpi():
             left, top, right, bottom = win32gui.GetClientRect(hwnd)
         return max(0, int(right - left)), max(0, int(bottom - top))
-    except Exception:
+    except pywintypes.error:
         return 0, 0
 
 
@@ -199,8 +201,8 @@ def _find_matching_window(
                     },
                 )
             )
-        except Exception:
-            pass
+        except pywintypes.error:
+            return True
         return True
 
     try:
@@ -303,7 +305,7 @@ class LauncherTask(BasePPTask):
         try:
             if win32gui.IsIconic(hwnd):
                 return
-        except Exception:
+        except pywintypes.error:
             return
         executor = getattr(self, "executor", None)
         resize_to = ((getattr(executor, "config", None) or {}).get("supported_resolution") or {}).get("resize_to")
@@ -348,10 +350,7 @@ class LauncherTask(BasePPTask):
         self.info_set("当前阶段", stage)
         log_err = getattr(self, "log_error", None)
         if callable(log_err):
-            try:
-                log_err(message)
-            except Exception:
-                self.log_info(message)
+            log_err(message)
         else:
             self.log_info(message)
         if cause is not None:
@@ -361,12 +360,22 @@ class LauncherTask(BasePPTask):
     # ==================== 主执行流程 ====================
 
     def run(self) -> bool:
-        for attempt in range(2):
-            if self._run_once():
-                return True
-            if attempt == 0:
-                self.log_info("检测到暂停恢复后游戏窗口或子会话已断开，重新执行启动流程")
-        self._abort_task("游戏已断开", "重新拉起《星布谷地》后游戏窗口仍已断开，请检查启动器或子会话状态")
+        succeeded = False
+        try:
+            for attempt in range(2):
+                if self._run_once():
+                    succeeded = True
+                    return True
+                if attempt == 0:
+                    self.log_info("检测到暂停恢复后游戏窗口或子会话已断开，重新执行启动流程")
+            self._abort_task("游戏已断开", "重新拉起《星布谷地》后游戏窗口仍已断开，请检查启动器或子会话状态")
+        finally:
+            if not succeeded:
+                # 启动过程中追加的任务同样依赖游戏就绪；锁外禁用，避免重入队列锁。
+                with self.executor.lock:
+                    dependents = tuple(task for task in self.executor.onetime_task_queue if task is not self)
+                for task in dependents:
+                    task.disable()
 
     def _run_once(self) -> bool:
         dm = self._device_manager()
@@ -389,6 +398,8 @@ class LauncherTask(BasePPTask):
 
         self.info_set("启动模式", resolved_mode)
         self.log_info(f"开始拉起游戏（模式={resolved_mode}）")
+        if resolved_mode == "google_play":
+            self._prepare_google_play_session(current_session_id())
         if not execute(target):
             self._abort_task(
                 "拉起启动器失败",
@@ -406,6 +417,21 @@ class LauncherTask(BasePPTask):
 
         self._attach_game_capture(timeout=timeout, require_stable=True)
         return self._maybe_enter_game()
+
+    def _prepare_google_play_session(self, target_session: int) -> None:
+        """避免协议请求被其他会话仍存活的 Google Play 用户后端接走。"""
+        self.info_set("当前阶段", "检查 Google Play 会话占用")
+        try:
+            closed = prepare_google_play_session(
+                target_session,
+                lambda condition: self.wait_until(
+                    condition, time_out=5.0, settle_time=0, raise_if_not_found=False
+                ),
+            )
+        except GooglePlaySessionError as exc:
+            self._abort_task("Google Play 会话冲突", str(exc), cause=exc)
+        if closed:
+            self.log_info(f"已关闭其他会话的 {closed} 个闲置 Google Play 用户后端，系统服务保持运行")
 
     def _wait_for_launcher_or_game(self, *, timeout: float) -> dict[str, Any] | None:
         """等待星布谷地启动器窗口出现；若游戏窗口提前直接出现则返回 ``None``。"""
@@ -557,8 +583,8 @@ class LauncherTask(BasePPTask):
         """将已就绪的游戏连接状态与分辨率同步回写到 DeviceManager 并通知 UI 顶栏刷新。"""
         preferred = dm.get_preferred_device() if callable(getattr(dm, "get_preferred_device", None)) else None
         hwnd_win = getattr(dm, "hwnd_window", None)
-        width = int(getattr(hwnd_win, "width", 0) or game_win.get("width", 0))
-        height = int(getattr(hwnd_win, "height", 0) or game_win.get("height", 0))
+        width = int(game_win.get("width", 0) or getattr(hwnd_win, "width", 0))
+        height = int(game_win.get("height", 0) or getattr(hwnd_win, "height", 0))
         if isinstance(preferred, dict):
             preferred["connected"] = True
             if width > 0 and height > 0:
@@ -566,6 +592,40 @@ class LauncherTask(BasePPTask):
                 preferred["height"] = height
                 preferred["resolution"] = f"{width}x{height}"
         communicate.adb_devices.emit(True)
+
+    def _verify_game_capture(self, *, timeout: float = 20.0) -> dict[str, int]:
+        """首帧与连接均就绪后才校验尺寸，避免把无画面当作分辨率为零。"""
+        self.info_set("当前阶段", "等待游戏首帧")
+        disconnected_since: float | None = None
+        for _ in self.loop(time_out=timeout, yield_frame=False, raise_if_time_out=False):
+            # 直接取当前后端的新帧，避免 next_frame 在 should_capture 为 False 时阻塞于 sleep。
+            frame = self.executor.method.get_frame()
+            self.executor.check_enabled()
+            if not self._is_game_window_alive() or not self.executor.connected():
+                now = self.active_time()
+                if disconnected_since is None:
+                    disconnected_since = now
+                elif now - disconnected_since >= _GAME_DISCONNECT_ABORT_SECONDS:
+                    self._abort_task("游戏已断开", "游戏窗口或子会话已断开，请重新启动游戏")
+                self._pause_aware_wait(0.3)
+                continue
+            disconnected_since = None
+            if frame is None or frame.shape[0] <= 0 or frame.shape[1] <= 0:
+                self._pause_aware_wait(0.3)
+                continue
+
+            supported = self.executor.config.get("supported_resolution", {})
+            # 复用同一有效帧，且读取显式布尔结果，不依赖仅弹告警的 check_resolution 返回值。
+            valid, resolution = self.executor.check_frame_and_resolution(
+                supported.get("ratio"), supported.get("min_size"), frame=frame
+            )
+            if not valid:
+                self._abort_task("分辨率异常", f"游戏画面分辨率不符合要求: {resolution}")
+            if not self._is_game_window_alive() or not self.executor.connected():
+                self._abort_task("游戏已断开", "游戏窗口或子会话已断开，请重新启动游戏")
+            return {"width": frame.shape[1], "height": frame.shape[0]}
+
+        self._abort_task("采集失败", "未获取到有效游戏画面，请检查游戏窗口或子会话捕获状态")
 
     def _attach_game_capture(self, *, timeout: float, require_stable: bool) -> None:
         """等待游戏主窗口稳定，通过标准设备刷新绑定 ``PetitPlanet.exe`` 并刷新 UI 连接状态。"""
@@ -622,16 +682,10 @@ class LauncherTask(BasePPTask):
                 hwnd_win.bring_to_front()
 
         start_controller = getattr(getattr(og, "app", None), "start_controller", None)
-        if start_controller is not None:
-            if hasattr(start_controller, "resize_to_requested_size"):
-                start_controller.resize_to_requested_size()
-            if hasattr(start_controller, "check_resolution"):
-                err = start_controller.check_resolution()
-                if err:
-                    self._abort_task("分辨率异常", f"游戏窗口分辨率不符合要求: {err}")
+        if start_controller is not None and hasattr(start_controller, "resize_to_requested_size"):
+            start_controller.resize_to_requested_size()
 
-        assert game_win is not None
-        self._sync_connected_device_ui(dm, game_win)
+        self._sync_connected_device_ui(dm, self._verify_game_capture())
         self.info_set("当前阶段", "游戏已就绪")
         self.log_info("《星布谷地》游戏窗口已成功绑定并就绪")
 
@@ -687,6 +741,12 @@ class LauncherTask(BasePPTask):
 
         self.info_set("启动模式", resolved_mode)
         self.log_info(f"在子会话中拉起游戏（模式={resolved_mode}）")
+        if resolved_mode == "google_play":
+            try:
+                target_session = client.call("ping")["session"]
+            except AgentError as exc:
+                self._abort_task("子会话通信失败", f"读取子会话编号失败: {exc}", cause=exc)
+            self._prepare_google_play_session(target_session)
         launch_kwargs: dict[str, Any] = {"path": target, "args": ""}
         if "://" not in target:
             launch_kwargs["cwd"] = os.path.dirname(target)
@@ -845,7 +905,6 @@ class LauncherTask(BasePPTask):
         stable_size: tuple[int, int] | None = None
         stable_since: float | None = None
         agent_lost_since: float | None = None
-        last_info: dict[str, Any] = {}
         for _ in self.loop(time_out=timeout, yield_frame=False, raise_if_time_out=False, interval=0.0):
             raw_info = client.try_call("window_info")
             if raw_info is None:
@@ -866,7 +925,6 @@ class LauncherTask(BasePPTask):
                 stable_since = None
                 self._pause_aware_wait(0.3)
                 continue
-            last_info = info
             if not require_stable:
                 break
             now = self.active_time()
@@ -900,16 +958,7 @@ class LauncherTask(BasePPTask):
             if hwnd_win is not None and callable(getattr(hwnd_win, "bring_to_front", None)):
                 hwnd_win.bring_to_front()
 
-        start_controller = getattr(getattr(og, "app", None), "start_controller", None)
-        if start_controller is not None and hasattr(start_controller, "check_resolution"):
-            err = start_controller.check_resolution()
-            if err:
-                self._abort_task("分辨率异常", f"子会话游戏窗口分辨率不符合要求: {err}")
-
-        self._sync_connected_device_ui(
-            dm,
-            {"width": int(last_info.get("width") or 0), "height": int(last_info.get("height") or 0)},
-        )
+        self._sync_connected_device_ui(dm, self._verify_game_capture())
         self.info_set("当前阶段", "游戏已就绪")
         self.log_info("子会话内《星布谷地》游戏窗口已成功绑定并就绪")
 
@@ -946,11 +995,8 @@ class LauncherTask(BasePPTask):
         """检查目标游戏窗口（或子会话内游戏窗口）当前是否仍存活，避免断连后死等进游超时。"""
         dm = self._device_manager()
         if dm is not None and callable(getattr(dm, "uses_child_session", None)) and dm.uses_child_session():
-            try:
-                client = dm.child_session_client()
-                info = client.try_call("window_info") if client is not None else None
-            except Exception:
-                return False
+            client = dm.child_session_client()
+            info = client.try_call("window_info") if client is not None else None
             return bool(isinstance(info, dict) and info.get("exists"))
         return self._find_game_window() is not None
 

@@ -13,10 +13,13 @@ from typing import Any
 
 import cv2
 import numpy as np
+from ok import Logger
 
 from src.runtime.task_clock import task_time
 from src.vision.jump_vision import has_jump_prompt as _has_jump_prompt
 from src.vision.paths import vision_path
+
+logger = Logger.get_logger(__name__)
 
 MAP_HEADER_ROI = (900, 12, 260, 72)
 MAP_TABS_ROI = (50, 500, 440, 88)
@@ -179,18 +182,18 @@ def _hit_xy(hit: object) -> tuple[int, int] | None:
         return None
     center = getattr(hit, "center", None)
     if isinstance(center, (tuple, list)) and len(center) == 2:
-        return (int(round(float(center[0]))), int(round(float(center[1]))))
+        return (round(float(center[0])), round(float(center[1])))
     box = getattr(hit, "box", None)
     if isinstance(box, (tuple, list)) and len(box) == 4:
         return (
-            int(round(float(box[0]) + float(box[2]) * 0.5)),
-            int(round(float(box[1]) + float(box[3]) * 0.5)),
+            round(float(box[0]) + float(box[2]) * 0.5),
+            round(float(box[1]) + float(box[3]) * 0.5),
         )
     cx, cy = getattr(hit, "cx", None), getattr(hit, "cy", None)
     if cx is not None and cy is not None:
-        return (int(round(float(cx))), int(round(float(cy))))
+        return (round(float(cx)), round(float(cy)))
     if isinstance(hit, (tuple, list)) and len(hit) == 2:
-        return (int(round(float(hit[0]))), int(round(float(hit[1]))))
+        return (round(float(hit[0])), round(float(hit[1])))
     return None
 
 
@@ -230,9 +233,10 @@ def _click_cancel_track_btn(runtime: Any, frame: np.ndarray | None) -> bool:
     if hit is None:
         return False
     click_text_fn = getattr(runtime, "click_text", None)
-    if callable(click_text_fn):
-        if click_text_fn(_TRACK_CANCEL_KEYWORDS, roi=MAP_TRACK_BTN_ROI, post_delay=0.55, frame=frame) is not None:
-            return True
+    if (callable(click_text_fn)) and (
+        click_text_fn(_TRACK_CANCEL_KEYWORDS, roi=MAP_TRACK_BTN_ROI, post_delay=0.55, frame=frame) is not None
+    ):
+        return True
     pt = _hit_xy(hit) or MAP_TRACK_BTN_FALLBACK
     runtime.click(pt[0], pt[1], post_delay=0.55)
     return True
@@ -285,14 +289,14 @@ def start_map_tracking(
             try:
                 cancel_map_tracking(runtime, target_name=target_name, category=category, map_already_open=True)
             except Exception:
-                pass
+                logger.exception("地图关闭失败后的追踪回滚失败")
         raise
     if not closed:
         if not getattr(runtime, "stopped", False):
             try:
                 cancel_map_tracking(runtime, target_name=target_name, category=category, map_already_open=True)
             except Exception:
-                pass
+                logger.exception("地图未关闭时的追踪回滚失败")
         return False
     return True
 
@@ -309,9 +313,8 @@ def cancel_map_tracking(
         return False
     if map_already_open:
         cur = runtime.capture()
-        if cur is None or not _is_map_open(runtime, cur):
-            if not open_map(runtime):
-                return False
+        if (cur is None or not _is_map_open(runtime, cur)) and not open_map(runtime):
+            return False
     elif not open_map(runtime):
         return False
 
@@ -320,9 +323,8 @@ def cancel_map_tracking(
         frame = runtime.capture()
         if _click_cancel_track_btn(runtime, frame):
             canceled = True
-        if not canceled and target_name:
-            if _select_map_target(runtime, target_name, category=category):
-                canceled = _click_cancel_track_btn(runtime, runtime.capture())
+        if not canceled and target_name and _select_map_target(runtime, target_name, category=category):
+            canceled = _click_cancel_track_btn(runtime, runtime.capture())
         if not canceled:
             frame = runtime.capture()
             if category and callable(getattr(runtime, "click_text", None)):

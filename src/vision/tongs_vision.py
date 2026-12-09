@@ -84,8 +84,8 @@ class ToolCatchVision:
         alpha = np.ascontiguousarray(raw_catch[:, :, 3])
         th, tw = bgr.shape[:2]
         for scale in CATCH_SCALES:
-            sw = max(16, int(round(tw * scale)))
-            sh = max(16, int(round(th * scale)))
+            sw = max(16, round(tw * scale))
+            sh = max(16, round(th * scale))
             interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC
             tb = bgr if abs(scale - 1.0) < 1e-6 else cv2.resize(bgr, (sw, sh), interpolation=interp)
             ta = alpha if abs(scale - 1.0) < 1e-6 else cv2.resize(alpha, (sw, sh), interpolation=cv2.INTER_NEAREST)

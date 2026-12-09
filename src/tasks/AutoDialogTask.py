@@ -30,9 +30,10 @@ class AutoDialogTask(BasePPTask, TriggerTask):
     def _resident_dialogue_active(self) -> bool:
         executor = getattr(self, "executor", None)
         for task in getattr(executor, "trigger_tasks", ()) or ():
-            if type(task).__name__ == "ResidentAssistTask" and getattr(task, "enabled", False):
-                if bool(task.config.get("自动对话", True)):
-                    return True
+            if (type(task).__name__ == "ResidentAssistTask" and getattr(task, "enabled", False)) and (
+                bool(task.config.get("自动对话", True))
+            ):
+                return True
         return False
 
     def run(self) -> bool:

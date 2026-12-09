@@ -4,22 +4,25 @@
 OCR 坐标映射、暂停感知时钟与三模式后台透明输入路由：
 - ChildSession 宿主 / 内部模式：全部动作直通子会话独立输入队列，零宿主干扰；
 - 普通桌面后台模式：UI 点击/滚动/拖拽与后台左键全经 ``PPInteraction`` 零切焦后台执行，
-  UI 快捷键走后台消息，原始输入等待用户切回游戏。
+  UI 推进走后台消息，必要的原始快捷键和视角借焦后归还；采帧与鼠标长按不等待宿主前台。
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-import re
 from typing import Any
 
 import cv2
 import numpy as np
+from ok import Logger
 
 from src.runtime.task_clock import task_time
 from src.vision.paths import vision_path
+
+logger = Logger.get_logger(__name__)
 
 REFERENCE_SIZE = (1280, 720)
 FULL_ROI = (0, 0, 1280, 720)
@@ -204,12 +207,9 @@ class PPInputAdapter:
         raw = str(key).strip()
         if raw in ACTION_TO_CONFIG_KEY:
             cfg_name, fallback = ACTION_TO_CONFIG_KEY[raw]
-            try:
-                resolved = self.task.game_key(cfg_name)
-                if resolved:
-                    return self.task.normalize_key_name(resolved)
-            except Exception:
-                pass
+            resolved = self.task.game_key(cfg_name)
+            if resolved:
+                return self.task.normalize_key_name(resolved)
             return self.task.normalize_key_name(fallback)
         return self.task.normalize_key_name(raw)
 
@@ -386,20 +386,28 @@ class PPInputAdapter:
 
     def release(self) -> None:
         """安全释放所有由本适配器按住的键盘与鼠标键。"""
+        # 单个后端释放失败时仍须尝试其余输入，全部清理后再向调用方暴露首个异常。
+        first_error = None
         for key in list(self.held):
             try:
                 self.task.key_up_action(key)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.exception("释放键盘输入失败")
+                if first_error is None:
+                    first_error = exc
         self.held.clear()
         for btn in list(self.buttons):
             try:
                 self.task.mouse_up_action(key=btn)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.exception("释放鼠标输入失败")
+                if first_error is None:
+                    first_error = exc
         self.buttons.clear()
         self.bg_left_up()
         self.task.release_all_inputs()
+        if first_error is not None:
+            raise first_error
 
 
 class PPRuntime:
@@ -478,8 +486,6 @@ class PPRuntime:
 
     def capture(self, *, stop_on_bad_frame: bool = True) -> np.ndarray:
         """抓取下一帧并归一化至 1280×720 BGR 图像。"""
-        if getattr(self.task, "requires_foreground_input", False) or getattr(self.task, "_held_input_keys", None):
-            self.task.wait_for_input_ready()
         executor = getattr(self.task, "executor", None)
         dm = getattr(executor, "device_manager", None)
         capture_method = getattr(dm, "capture_method", None)
@@ -593,7 +599,7 @@ class PPRuntime:
         post_delay: float = 0.4,
         allow_brief_focus: bool = False,
     ) -> bool:
-        """UI 优先走后台消息；需要原始输入时等待用户切回游戏。"""
+        """UI 优先后台消息，必要的原始快捷键礼让借焦后归还。"""
         if self.stopped:
             return False
         if target == "skip" and self.skip_key_override:
@@ -603,8 +609,8 @@ class PPRuntime:
             ok = self.task.click_mouse_button(norm, down_time=0.05, after_sleep=post_delay)
             return bool(ok)
         if self._use_background_input():
-            # 参数名保留兼容既有调用；原始输入通道由任务层等待用户切回，不主动切焦。
-            fg = True if allow_brief_focus else False
+            # 只对已确认需要原始输入的快捷键启用借焦；普通 UI 推进仍走窗口消息。
+            fg = bool(allow_brief_focus)
             return bool(
                 self.task.send_raw_key(
                     norm,

@@ -282,9 +282,7 @@ def has_reward_popup(runtime: Any, frame: np.ndarray | None, *, include_title: b
         return False
     if runtime.find_text(REWARD_POPUP_PROMPT_KEYWORDS, roi=REWARD_POPUP_PROMPT_ROI, frame=frame) is not None:
         return True
-    if include_title and runtime.find_text(REWARD_POPUP_TITLE_KEYWORDS, roi=REWARD_POPUP_TITLE_ROI, frame=frame) is not None:
-        return True
-    return False
+    return bool(include_title and runtime.find_text(REWARD_POPUP_TITLE_KEYWORDS, roi=REWARD_POPUP_TITLE_ROI, frame=frame) is not None)
 
 
 def dismiss_reward_popup(

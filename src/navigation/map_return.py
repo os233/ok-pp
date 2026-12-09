@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 import math
+from collections.abc import Callable
 from typing import Any
 
 import cv2
 import numpy as np
+from ok import Logger
 
 from src.navigation import beacon_nav as _bn
 from src.navigation.models import NavigationError
+
+logger = Logger.get_logger(__name__)
 
 MAP_VIEWPORT_ROI: tuple[int, int, int, int] = (96, 30, 899, 485)
 MAP_OCR_ROI: tuple[int, int, int, int] = (0, 55, 1280, 500)
@@ -62,10 +65,10 @@ _STRIP_CHARS = "[]()【】<>《》·•:：,，.。!！?？-_+/\\|◀◁←▶�
 
 def _scale_roi(roi: tuple[int, int, int, int], w: int, h: int) -> tuple[int, int, int, int]:
     rx, ry, rw, rh = roi
-    x0 = max(0, min(w - 1, int(round(rx * w / 1280.0))))
-    y0 = max(0, min(h - 1, int(round(ry * h / 720.0))))
-    x1 = max(x0 + 1, min(w, int(round((rx + rw) * w / 1280.0))))
-    y1 = max(y0 + 1, min(h, int(round((ry + rh) * h / 720.0))))
+    x0 = max(0, min(w - 1, round(rx * w / 1280.0)))
+    y0 = max(0, min(h - 1, round(ry * h / 720.0)))
+    x1 = max(x0 + 1, min(w, round((rx + rw) * w / 1280.0)))
+    y1 = max(y0 + 1, min(h, round((ry + rh) * h / 720.0)))
     return (x0, y0, x1, y1)
 
 
@@ -130,10 +133,7 @@ def _safe_ocr(runtime: Any, roi: tuple[int, int, int, int], frame: np.ndarray | 
     ocr_fn = getattr(runtime, "ocr", None)
     if not callable(ocr_fn) or frame is None or getattr(frame, "size", 0) == 0:
         return ()
-    try:
-        return tuple(ocr_fn(roi=roi, frame=frame) or ())
-    except Exception:
-        return ()
+    return tuple(ocr_fn(roi=roi, frame=frame) or ())
 
 
 def _orange_home_mask(patch: np.ndarray) -> np.ndarray:
@@ -158,10 +158,7 @@ def is_star_sea_island(bgr: np.ndarray | None, *, runtime: Any | None = None) ->
                     return True
     find_fn = getattr(runtime, "find_text", None) if runtime is not None else None
     if bgr is not None and callable(find_fn):
-        try:
-            return find_fn("回家", roi=HOME_OCR_ROI_1280, frame=bgr) is not None
-        except Exception:
-            return False
+        return find_fn("回家", roi=HOME_OCR_ROI_1280, frame=bgr) is not None
     return False
 
 
@@ -371,13 +368,13 @@ def make_coast_visible_checker(
             streak = 0
             return False
         oh, ow = int(oc.shape[0]), int(oc.shape[1])
-        y0 = max(0, min(oh - 1, int(round(oh * float(lower_start_frac)))))
+        y0 = max(0, min(oh - 1, round(oh * float(lower_start_frac))))
         lower_oc = oc[y0:, :] > 0
         if lower_oc.size == 0:
             streak = 0
             return False
         if frame.ndim == 3 and frame.shape[2] >= 3:
-            fy0 = max(0, min(frame.shape[0] - 1, int(round(frame.shape[0] * float(lower_start_frac)))))
+            fy0 = max(0, min(frame.shape[0] - 1, round(frame.shape[0] * float(lower_start_frac))))
             lower_bgr = frame[fy0:, :]
             if lower_bgr.shape[:2] != lower_oc.shape:
                 lower_bgr = cv2.resize(lower_bgr, (ow, lower_oc.shape[0]), interpolation=cv2.INTER_NEAREST)
@@ -440,10 +437,7 @@ def _scan_map_player(runtime: Any, map_frame: np.ndarray, *, cached_name: str | 
             if tok and clean_cached in tok and pt is not None and not _is_excluded_map_pos(pt[0] * sx, pt[1] * sy):
                 return ((round(pt[0] * sx, 1), round(pt[1] * sy + MAP_NAME_TO_FEET_DY, 1)), "name", clean_cached)
         if not hits and callable(getattr(runtime, "find_text", None)):
-            try:
-                pt = _hit_center(runtime.find_text(clean_cached, roi=MAP_OCR_ROI, frame=map_frame))
-            except Exception:
-                pt = None
+            pt = _hit_center(runtime.find_text(clean_cached, roi=MAP_OCR_ROI, frame=map_frame))
             if pt is not None and not _is_excluded_map_pos(pt[0] * sx, pt[1] * sy):
                 return ((round(pt[0] * sx, 1), round(pt[1] * sy + MAP_NAME_TO_FEET_DY, 1)), "name", clean_cached)
 
@@ -669,7 +663,7 @@ def _walk_toward_map_bearing(
     px_per_deg: float | None = None,
 ) -> bool:
     eff_px_per_deg = _resolve_yaw_px_per_deg(px_per_deg)
-    rem_dx = int(round(float(delta_deg) * eff_px_per_deg))
+    rem_dx = round(float(delta_deg) * eff_px_per_deg)
     while rem_dx != 0 and not getattr(runtime, "stopped", False):
         chunk = max(-240, min(240, rem_dx))
         runtime.move_camera(chunk, 0)
@@ -678,7 +672,7 @@ def _walk_toward_map_bearing(
     if getattr(runtime, "stopped", False):
         return False
 
-    max_steps = max(1, int(round(max(0.5, float(max_walk_s)) / max(0.05, float(step_s)))))
+    max_steps = max(1, round(max(0.5, float(max_walk_s)) / max(0.05, float(step_s))))
     prev_f = runtime.capture()
     if prev_f is not None and coast_visible_fn(prev_f):
         return True
@@ -836,7 +830,7 @@ def return_to_coast_via_map(
             runtime.move_camera(0, 180)
             runtime.sleep(0.06)
         eff_px_per_deg = _resolve_yaw_px_per_deg(px_per_deg)
-        step_mag = max(120, min(280, int(round((360.0 / float(ARRIVAL_SCAN_STEPS)) * eff_px_per_deg))))
+        step_mag = max(120, min(280, round((360.0 / float(ARRIVAL_SCAN_STEPS)) * eff_px_per_deg)))
         if delta_deg is not None:
             scan_step_dx = step_mag if delta_deg >= 0.0 else -step_mag
         elif bearing is not None:
@@ -864,12 +858,12 @@ def return_to_coast_via_map(
                 try:
                     _bn.cancel_map_tracking(runtime, target_name=target_npc)
                 except Exception:
-                    pass
+                    logger.exception("返海结束时取消地图追踪失败")
             elif map_open:
                 try:
                     _close_map_safely(runtime)
                 except Exception:
-                    pass
+                    logger.exception("返海结束时关闭地图失败")
 
 
 __all__ = [

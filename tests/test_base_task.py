@@ -101,8 +101,7 @@ def test_loop_is_pause_aware_and_handles_timeout_policies():
 
     seen = []
     with pytest.raises(TimeoutError):
-        for frame in task.loop(time_out=1.0):
-            seen.append(frame)
+        seen.extend(task.loop(time_out=1.0))
     assert seen == ["frame", "frame"]
 
     # raise_if_time_out=False 正常退出且 yield_frame=False 不取帧
@@ -157,49 +156,60 @@ def test_active_time_advances_in_mcp_exclusive_mode_even_when_executor_paused():
     assert t1 - t0 == pytest.approx(2.5)
 
 
-def test_focus_wait_freezes_time_releases_then_restores_holds():
+def test_background_sleep_keeps_holds_and_advances_time():
     from unittest.mock import patch
 
     clock = [10.0]
-    focused = [False]
     interaction = SimpleNamespace(
-        input_ready=lambda: focused[0], foreground_keyboard=True,
+        input_ready=MagicMock(return_value=False), foreground_keyboard=False,
         release_all=MagicMock(), send_key_down=MagicMock(return_value=True), mouse_down=MagicMock(),
     )
     task = _make_bare_task(interaction=interaction, hwnd_window=SimpleNamespace(exists=True))
     task._held_input_keys = {"w"}
     task._held_input_buttons = {"left"}
-    task._executor.check_enabled = MagicMock()
+    task.requires_foreground_input = True
 
     def wait(_seconds):
-        clock[0] += 8.0
-        assert task.active_time() == 10.0
-        assert task._held_input_keys == set()
-        assert task._held_input_buttons == set()
-        focused[0] = True
+        clock[0] += _seconds
 
     task._executor.sleep = wait
     with patch("src.tasks.BasePPTask.time.monotonic", side_effect=lambda: clock[0]):
-        task.wait_for_input_ready()
-        assert task.active_time() == 10.0
-        clock[0] += 2.0
+        BasePPTask.sleep(task, 2.0)
         assert task.active_time() == 12.0
-    interaction.release_all.assert_called_once()
-    interaction.send_key_down.assert_called_once_with("w", foreground=None)
-    interaction.mouse_down.assert_called_once_with(-1, -1, key="left", move=False)
+    assert task._held_input_keys == {"w"}
+    assert task._held_input_buttons == {"left"}
+    interaction.release_all.assert_not_called()
+    interaction.input_ready.assert_not_called()
 
 
-def test_stop_during_focus_wait_does_not_restore_inputs():
+def test_disconnected_input_target_fails_without_waiting_for_focus():
     from ok import TaskDisabledException
 
     interaction = SimpleNamespace(input_ready=lambda: False, release_all=MagicMock())
-    task = _make_bare_task(interaction=interaction)
-    task._held_input_keys = {"w"}
-    task._executor.check_enabled = MagicMock(side_effect=TaskDisabledException())
-    with pytest.raises(TaskDisabledException):
+    task = _make_bare_task(interaction=interaction, hwnd_window=SimpleNamespace(exists=False))
+    with pytest.raises(TaskDisabledException, match="游戏窗口已断开"):
         task.wait_for_input_ready()
-    assert task._held_input_keys == set()
-    assert task._input_wait_active_at is None
+    interaction.release_all.assert_not_called()
+
+
+def test_background_key_and_mouse_actions_never_wait_for_foreground():
+    interaction = SimpleNamespace(
+        foreground_keyboard=False, input_ready=MagicMock(return_value=False),
+        send_key=MagicMock(return_value=True), send_key_down=MagicMock(return_value=True),
+        send_key_up=MagicMock(return_value=True), mouse_down=MagicMock(), mouse_up=MagicMock(), click=MagicMock(),
+    )
+    task = _make_bare_task(interaction=interaction)
+    task.requires_foreground_input = True
+    task.wait_for_input_ready = MagicMock(side_effect=AssertionError("后台动作不能等待宿主前台"))
+    assert task.send_raw_key("esc")
+    assert task.key_down_action("w")
+    assert task.key_up_action("w")
+    assert task.mouse_down_action(key="left")
+    assert task.mouse_up_action(key="left")
+    assert task.click_mouse_button("left")
+    interaction.send_key.assert_called_once_with("esc", down_time=0.05, foreground=None, restore_focus=True)
+    interaction.mouse_down.assert_called_once_with(-1, -1, key="left", move=False)
+    interaction.click.assert_called_once_with(-1, -1, down_time=0.05, move=False, key="left")
 
 
 @pytest.mark.parametrize("internal", [False, True])

@@ -3,11 +3,25 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pytest
 
 from src.runtime.pp_runtime import PPInputAdapter, PPRuntime
 from src.tasks.BasePPTask import BasePPTask
 from src.vision.fishing_vision import set_left_hold
+
+
+def test_background_capture_does_not_wait_for_focus_or_release_held_input():
+    task = SimpleNamespace(
+        requires_foreground_input=True, _held_input_keys={"w"},
+        executor=SimpleNamespace(device_manager=None),
+        next_frame=MagicMock(return_value=np.full((720, 1280, 3), 120, dtype=np.uint8)),
+        wait_for_input_ready=MagicMock(side_effect=AssertionError("后台截帧不能等待前台")),
+    )
+    frame = PPRuntime(task).capture()
+    assert frame.shape == (720, 1280, 3)
+    assert np.all(frame == 120)
+    assert task._held_input_keys == {"w"}
 
 
 def test_stopped_adapter_never_starts_another_hold():

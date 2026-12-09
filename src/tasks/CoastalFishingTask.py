@@ -35,8 +35,6 @@ COASTAL_PROFILE_OPTIONS: dict[str, str] = {
 class CoastalFishingTask(BasePPTask):
     """海岸巡逻自动钓鱼任务：最俯视循海岸线自动巡逻、ONNX 鱼影瞄准、木码头主动绕行与 M 地图偏航返海。"""
 
-    requires_foreground_input = True
-
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.name = "海岸巡逻自动钓鱼"

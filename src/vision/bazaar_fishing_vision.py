@@ -19,17 +19,16 @@ deck retained in frame as a stable geometric reference:
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
 import numpy as np
 
 from src.vision.coastal_ai import get_fish_detector
-from src.vision.coastal_vision import FishShadow, PLAYER_SCREEN_CENTER
+from src.vision.coastal_vision import PLAYER_SCREEN_CENTER, FishShadow
 from src.vision.paths import data_path
-
 
 # Bazaar top-down red-line bounds (canal water spans y ~ 95..460 across the upper half).
 BAZAAR_RED_LINE_ROI = (80, 95, 1120, 460)
@@ -180,7 +179,7 @@ def segment_bazaar_bridge(bgr: np.ndarray) -> np.ndarray:
     num, labels, stats, _ = cv2.connectedComponentsWithStats(raw)
     bridge = np.zeros_like(raw)
     for lbl in range(1, num):
-        x, y, bw, bh, area = stats[lbl]
+        _x, y, _bw, _bh, area = stats[lbl]
         if area >= 6000:
             # Reject small bottom-left UNO card table or bottom-right carpet edges when they
             # sit exclusively below y=450 and are much smaller than the bridge arch.
@@ -242,7 +241,7 @@ def analyze_bazaar_bridge(
     upper_area = 0
     bottom_area = 0
     for lbl in range(1, num):
-        x, y, bw, bh, area = stats[lbl]
+        _x, y, bw, bh, area = stats[lbl]
         if y < 440 and area >= 10000:
             if area > upper_area:
                 upper_area = int(area)
@@ -478,7 +477,7 @@ def detect_bazaar_canal_fish(
 
     # Measure far vertical underwater wall waterline (zoom-invariant across normal & held-LMB aim views).
     far_wall_y = measure_far_wall_bottom_y(bgr, water_mask=water)
-    pier_y_cut = int(round(far_wall_y + 32.0)) if far_wall_y is not None else 152
+    pier_y_cut = round(far_wall_y + 32.0) if far_wall_y is not None else 152
 
     # Exclude bridge structure clearance (24px) and the vertical arch support piers under the
     # bridge overhang along the far underwater wall (works in both normal and 1.7x zoomed aim view).
@@ -494,11 +493,11 @@ def detect_bazaar_canal_fish(
     # Exclude unreachable strip hugging the far vertical underwater wall (fish there are outside
     # the maximum cast arc from this bank and will be right in front of us from the opposite bank).
     if far_wall_y is not None:
-        wall_cut = max(92, int(round(far_wall_y - 2.0)))
+        wall_cut = max(92, round(far_wall_y - 2.0))
         search_u8[:wall_cut, :] = 0
     # Exclude player head/body and fixed own-nickname strip directly above the player's hat
     # (keep y >= 332 open outside the head circle so near-curb fish beside the player stay visible).
-    px_i, py_i = int(round(player_xy[0])), int(round(player_xy[1]))
+    px_i, py_i = round(player_xy[0]), round(player_xy[1])
     cv2.circle(search_u8, (px_i, py_i), 56, 0, -1)
     search_u8[max(0, py_i - 128) : max(0, py_i - 90), max(0, px_i - 72) : min(w, px_i + 72)] = 0
     search_u8[520:, :] = 0
@@ -861,7 +860,7 @@ def build_bazaar_other_cast_cache(
     valid_u8 = ((dist_water >= 6.0) & (dist_bridge >= 16.0) & (hud == 0)).astype(np.uint8) * 255
 
     # Exclude our own character, raised rod, and overhead nameplate strip at screen center.
-    px_i, py_i = int(round(player_xy[0])), int(round(player_xy[1]))
+    px_i, py_i = round(player_xy[0]), round(player_xy[1])
     if aiming:
         cv2.ellipse(valid_u8, (px_i, py_i + 8), (82, 108), 0.0, 0.0, 360.0, 0, -1)
     else:
@@ -980,8 +979,8 @@ def detect_bazaar_other_player_cast(
     # 2. Continuous thin pure-white cast fishing line suspended directly over royal-blue water.
     if exclude_reticle_xy is not None:
         line_valid_u8 = ctx.base_valid_u8.copy()
-        rx_i, ry_i = int(round(exclude_reticle_xy[0])), int(round(exclude_reticle_xy[1]))
-        px_i, py_i = int(round(player_xy[0])), int(round(player_xy[1]))
+        rx_i, ry_i = round(exclude_reticle_xy[0]), round(exclude_reticle_xy[1])
+        px_i, py_i = round(player_xy[0]), round(player_xy[1])
         cv2.ellipse(line_valid_u8, (rx_i, ry_i), (112, 88), 0.0, 0.0, 360.0, 0, -1)
         cv2.line(line_valid_u8, (px_i, max(0, py_i - 35)), (rx_i, ry_i), 0, thickness=76)
         line_valid = line_valid_u8 > 0

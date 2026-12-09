@@ -12,8 +12,10 @@ import numpy as np
 import pytest
 from ok import TaskDisabledException
 from ok.feature.FeatureSet import FeatureSet
+from ok.task.TaskExecutor import TaskExecutor
 
 from src.config import GAME_EXE, GAME_HWND_CLASS
+from src.core.google_play_sessions import GooglePlaySessionError
 from src.tasks.LauncherTask import (
     WORLD_HUD_FEATURES,
     EnterGameTask,
@@ -22,6 +24,75 @@ from src.tasks.LauncherTask import (
     classify_launcher_button,
     is_dangerous_ingame_context,
 )
+
+
+@pytest.fixture(autouse=True)
+def google_play_process_boundary():
+    """启动器编排测试不得枚举或结束真实桌面进程。"""
+    with (
+        patch("src.tasks.LauncherTask.prepare_google_play_session", return_value=0) as prepare,
+        patch("src.tasks.LauncherTask.current_session_id", return_value=1),
+    ):
+        yield prepare
+
+
+@pytest.mark.parametrize("internal,session", [(False, 1), (True, 3)])
+def test_google_play_preflight_precedes_local_launch(google_play_process_boundary, internal, session):
+    task, _, _, _ = _make_bare_launcher_task(in_child_session=internal, connected=False)
+    task._find_game_window = MagicMock(return_value=None)
+    task._launch_target_from_config = MagicMock(return_value=("google_play", "googleplaygames://launch/", 180))
+    task._wait_for_launcher_or_game = MagicMock(return_value=None)
+    task._attach_game_capture = MagicMock()
+    task._maybe_enter_game = MagicMock(return_value=True)
+    events = []
+    google_play_process_boundary.side_effect = lambda *args: events.append("check") or 0
+    with (
+        patch("src.tasks.LauncherTask.current_session_id", return_value=session),
+        patch("src.tasks.LauncherTask.execute", side_effect=lambda target: events.append("launch") or True),
+    ):
+        assert task._run_once() is True
+    assert events == ["check", "launch"]
+    assert google_play_process_boundary.call_args.args[0] == session
+
+
+def test_google_play_host_preflight_uses_agent_session_before_launch(google_play_process_boundary):
+    task, dm, _, _ = _make_bare_launcher_task(uses_child_session=True, connected=False)
+    task._launch_target_from_config = MagicMock(return_value=("google_play", "googleplaygames://launch/", 180))
+    task._drive_child_session_launcher = MagicMock()
+    task._attach_child_session_game = MagicMock()
+    task._maybe_enter_game = MagicMock(return_value=True)
+    events = []
+
+    def call(command, **kwargs):
+        if command == "ping":
+            return {"session": 3}
+        if command == "launch":
+            events.append("launch")
+        return {"exists": False}
+
+    dm.child_session_client = MagicMock(return_value=SimpleNamespace(call=call, try_call=call))
+    google_play_process_boundary.side_effect = lambda *args: events.append("check") or 0
+    assert task._run_once() is True
+    assert events == ["check", "launch"]
+    assert google_play_process_boundary.call_args.args[0] == 3
+
+
+def test_google_play_busy_preflight_aborts_without_launch(google_play_process_boundary):
+    task, _, _, _ = _make_bare_launcher_task(connected=False)
+    task._find_game_window = MagicMock(return_value=None)
+    task._launch_target_from_config = MagicMock(return_value=("google_play", "googleplaygames://launch/", 180))
+    google_play_process_boundary.side_effect = GooglePlaySessionError("游戏或虚拟机仍在运行")
+    with patch("src.tasks.LauncherTask.execute") as execute, pytest.raises(TaskDisabledException):
+        task._run_once()
+    execute.assert_not_called()
+
+
+def test_existing_game_skips_google_play_process_cleanup(google_play_process_boundary):
+    task, _, _, _ = _make_bare_launcher_task()
+    task._find_game_window = MagicMock(return_value={"hwnd": 300})
+    task._attach_game_capture = MagicMock()
+    assert task._run_once() is True
+    google_play_process_boundary.assert_not_called()
 
 
 def _make_bare_launcher_task(
@@ -73,6 +144,7 @@ def _make_bare_launcher_task(
         ensure_capture=MagicMock(),
         do_refresh=MagicMock(),
         get_preferred_device=MagicMock(return_value=preferred_device),
+        update_resolution_for_hwnd=MagicMock(),
     )
 
     executor = SimpleNamespace(
@@ -84,6 +156,13 @@ def _make_bare_launcher_task(
         exit_event=SimpleNamespace(wait=MagicMock(return_value=False)),
         check_enabled=MagicMock(),
         connected=MagicMock(return_value=connected),
+        lock=Lock(),
+        onetime_task_queue=[],
+        config={"supported_resolution": {"ratio": "16:9", "min_size": (1280, 720)}},
+        method=SimpleNamespace(get_frame=MagicMock(return_value=np.zeros((1080, 1920, 3), dtype=np.uint8))),
+    )
+    executor.check_frame_and_resolution = lambda *args, **kwargs: TaskExecutor.check_frame_and_resolution(
+        executor, *args, **kwargs
     )
     task._executor = executor
     return task, dm, executor, preferred_device
@@ -760,6 +839,120 @@ def test_launcher_task_attach_child_session_game_aborts_when_agent_disconnects()
     with pytest.raises(TaskDisabledException, match="子会话代理已断开"):
         task._attach_child_session_game(dm, fake_client, timeout=180.0, require_stable=True)
     task.log_error.assert_called_once()
+
+
+@pytest.mark.parametrize("child_session", [False, True])
+def test_attach_rejects_disconnect_during_first_frame_capture(child_session):
+    """窗口已绑定后取首帧期间断开，也不能报告就绪或继续进游。"""
+    task, dm, executor, preferred = _make_bare_launcher_task(uses_child_session=child_session)
+    task._find_game_window = MagicMock(return_value={"width": 1920, "height": 1080})
+    task._pause_aware_wait = MagicMock()
+    task._is_game_window_alive = MagicMock(return_value=True)
+    task._maybe_enter_game = MagicMock()
+    clock = iter(i * 0.1 for i in range(1000))
+    task.active_time = MagicMock(side_effect=lambda: next(clock))
+    client = SimpleNamespace(
+        try_call=MagicMock(return_value={"exists": True, "width": 1920, "height": 1080}),
+    )
+
+    def disconnect():
+        executor.connected.return_value = False
+        task._is_game_window_alive.return_value = False
+
+    executor.method.get_frame.side_effect = disconnect
+    controller = SimpleNamespace(check_resolution=MagicMock(return_value=None))
+    runtime = SimpleNamespace(app=SimpleNamespace(start_controller=controller))
+    with (
+        patch("src.tasks.LauncherTask.og", runtime),
+        patch("src.tasks.LauncherTask.communicate"),
+        pytest.raises(TaskDisabledException, match="已断开"),
+    ):
+        if child_session:
+            task._attach_child_session_game(dm, client, timeout=20, require_stable=True)
+        else:
+            task._attach_game_capture(timeout=20, require_stable=True)
+
+    assert preferred["connected"] is False
+    task._maybe_enter_game.assert_not_called()
+    assert not any(call.args == ("当前阶段", "游戏已就绪") for call in task.info_set.call_args_list)
+
+
+def test_first_frame_timeout_is_capture_error_and_keeps_dependencies_from_running():
+    task, _, executor, preferred = _make_bare_launcher_task()
+    task._find_game_window = MagicMock(return_value={"width": 1920, "height": 1080})
+    task._is_game_window_alive = MagicMock(return_value=True)
+    task._pause_aware_wait = MagicMock()
+    task._maybe_enter_game = MagicMock()
+    executor.method.get_frame.return_value = None
+    dependency = SimpleNamespace(disable=MagicMock())
+    executor.onetime_task_queue = [dependency]
+    clock = iter(i * 0.2 for i in range(1000))
+    task.active_time = MagicMock(side_effect=lambda: next(clock))
+    with patch("src.tasks.LauncherTask.og", SimpleNamespace(app=None)), pytest.raises(TaskDisabledException, match="画面"):
+        task.run()
+    assert preferred["connected"] is False
+    task.info_set.assert_any_call("当前阶段", "采集失败")
+    dependency.disable.assert_called_once()
+    task._maybe_enter_game.assert_not_called()
+
+
+@pytest.mark.parametrize("error", [TaskDisabledException("cancelled"), RuntimeError("input failed")])
+def test_launch_failure_cancels_tasks_queued_during_launch(error):
+    task, _, executor, _ = _make_bare_launcher_task()
+    original = SimpleNamespace(disable=MagicMock())
+    later = SimpleNamespace(disable=MagicMock())
+    executor.onetime_task_queue = [original]
+
+    def fail():
+        executor.onetime_task_queue.append(later)
+        raise error
+
+    task._run_once = fail
+    with pytest.raises(type(error), match=str(error)):
+        task.run()
+    original.disable.assert_called_once()
+    later.disable.assert_called_once()
+
+
+@pytest.mark.parametrize("in_child_session", [False, True])
+@pytest.mark.parametrize("size", [(1920, 1080), (1280, 720), (1024, 576), (1280, 800)])
+def test_first_frame_is_required_and_validates_actual_capture_size(size, in_child_session):
+    task, _, executor, preferred = _make_bare_launcher_task(in_child_session=in_child_session)
+    task._find_game_window = MagicMock(return_value={"width": 1920, "height": 1080})
+    task._is_game_window_alive = MagicMock(return_value=True)
+    task._pause_aware_wait = MagicMock()
+    width, height = size
+    frame = np.zeros((height, width, 3), dtype=np.uint8)
+    executor.method.get_frame.side_effect = [None, frame]
+    dependency = SimpleNamespace(disable=MagicMock())
+    executor.onetime_task_queue = [dependency]
+    with (
+        patch("src.tasks.LauncherTask.og", SimpleNamespace(app=None)),
+        patch("src.tasks.LauncherTask.communicate"),
+        patch("ok.task.TaskExecutor.communicate"),
+    ):
+        if size in ((1920, 1080), (1280, 720)):
+            assert task.run()
+            assert preferred["resolution"] == f"{width}x{height}"
+            dependency.disable.assert_not_called()
+        else:
+            with pytest.raises(TaskDisabledException, match="分辨率"):
+                task.run()
+            assert preferred["connected"] is False
+            dependency.disable.assert_called_once()
+    assert executor.method.get_frame.call_count == 2
+
+
+def test_attach_rechecks_connection_after_frame_validation():
+    task, _, _, preferred = _make_bare_launcher_task()
+    task._find_game_window = MagicMock(return_value={"width": 1920, "height": 1080})
+    task._is_game_window_alive = MagicMock(side_effect=[True, False])
+    with (
+        patch("src.tasks.LauncherTask.og", SimpleNamespace(app=None)),
+        pytest.raises(TaskDisabledException, match="已断开"),
+    ):
+        task.run()
+    assert preferred["connected"] is False
 
 
 def test_launcher_task_drive_child_session_launcher_aborts_when_agent_disconnects():

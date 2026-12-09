@@ -8,9 +8,9 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-import math
 from pathlib import Path
 from typing import Any
 
@@ -192,9 +192,7 @@ def perform_safe_eat(
             return False
         if started_from_toast and getattr(st, "low_stamina_toast", False):
             return False
-        if stamina_toast_active_fn is not None and bool(stamina_toast_active_fn(img)):
-            return False
-        return True
+        return not (stamina_toast_active_fn is not None and bool(stamina_toast_active_fn(img)))
 
     def _after_overeat_dismiss() -> tuple[bool, int, np.ndarray | None] | None:
         nonlocal latest
@@ -209,7 +207,7 @@ def perform_safe_eat(
             return None
 
         fade_step_s = max(0.15, min(0.4, float(poll_interval_s)))
-        max_polls = max(1, int(round(OVEREAT_TOAST_COOLDOWN_S / fade_step_s)))
+        max_polls = max(1, round(OVEREAT_TOAST_COOLDOWN_S / fade_step_s))
         fade_deadline = task_time.monotonic() + OVEREAT_TOAST_COOLDOWN_S
         for _ in range(max_polls):
             if runtime.stopped:
@@ -237,11 +235,13 @@ def perform_safe_eat(
             return (True, 0, latest)
         return (False, 0, latest)
 
-    if latest is not None and not food_vision.is_hud_visible(latest) and not _is_gameplay_hud_visible(latest):
-        if dismiss_overeat_confirm(runtime, latest):
-            settled = _after_overeat_dismiss()
-            if settled is not None:
-                return settled
+    if (
+        (latest is not None and not food_vision.is_hud_visible(latest) and not _is_gameplay_hud_visible(latest))
+        and (dismiss_overeat_confirm(runtime, latest))
+    ):
+        settled = _after_overeat_dismiss()
+        if settled is not None:
+            return settled
 
     def _wait_pre_eat_ready(attempt_idx: int) -> tuple[bool, int, np.ndarray | None] | None:
         nonlocal latest
@@ -344,13 +344,12 @@ def perform_safe_eat(
                     toast_wait_polls += 1
                     continue
                 return (True, 1, latest)
-            if not z_hud_up and not hud_up:
-                if dismiss_overeat_confirm(runtime, latest):
-                    saw_modal = True
-                    settled = _after_overeat_dismiss()
-                    if settled is not None:
-                        return settled
-                    break
+            if not z_hud_up and not hud_up and dismiss_overeat_confirm(runtime, latest):
+                saw_modal = True
+                settled = _after_overeat_dismiss()
+                if settled is not None:
+                    return settled
+                break
             if task_time.monotonic() >= deadline:
                 break
         if saw_modal:

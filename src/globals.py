@@ -1,6 +1,5 @@
-from PySide6.QtCore import QObject
-
 from ok import Logger
+from PySide6.QtCore import QObject
 
 logger = Logger.get_logger(__name__)
 

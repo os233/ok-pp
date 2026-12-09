@@ -19,11 +19,13 @@ import time
 import uuid
 import winreg
 import xml.etree.ElementTree as ET
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Protocol
+from typing import Any, Protocol
 
+import pywintypes
 from ok import Logger
 
 logger = Logger.get_logger(__name__)
@@ -96,10 +98,7 @@ def _is_excluded_task_path(task_path: str) -> bool:
         normalized = "\\" + normalized
     lower = normalized.lower()
     if (
-        lower == "\\microsoft"
-        or lower.startswith("\\microsoft\\")
-        or lower == "\\windows"
-        or lower.startswith("\\windows\\")
+        lower == "\\microsoft" or lower.startswith(("\\microsoft\\", "\\windows\\")) or lower == "\\windows"
     ):
         return True
     leaf = normalized.rsplit("\\", 1)[-1].lower()
@@ -136,8 +135,8 @@ def _current_user_identity() -> tuple[str, set[str]]:
                 names.add(str(sam_name).split("\\", 1)[1].lower())
         sid_obj, _, _ = win32security.LookupAccountName(None, sam_name or username)
         user_sid = str(win32security.ConvertSidToStringSid(sid_obj)).lower()
-    except Exception:
-        pass
+    except (ImportError, pywintypes.error) as exc:
+        logger.debug(f"读取当前用户 Windows 身份失败，使用环境变量身份: {exc}")
     return user_sid, names
 
 
@@ -148,7 +147,7 @@ def _resolve_account_sid(account_name: str) -> str:
 
         sid_obj, _, _ = win32security.LookupAccountName(None, account_name)
         return str(win32security.ConvertSidToStringSid(sid_obj)).lower()
-    except Exception:
+    except (ImportError, pywintypes.error):
         return ""
 
 
@@ -186,18 +185,15 @@ def is_eligible_logon_task(
         raw_user_l = raw_user.lower()
         if raw_user_l in _SYSTEM_SIDS:
             return False
-        if user_sid_l and raw_user_l == user_sid_l:
-            matches_current_user = True
-        elif raw_user_l in names_l:
+        if user_sid_l and raw_user_l == user_sid_l or raw_user_l in names_l:
             matches_current_user = True
         elif not raw_user_l.startswith("s-1-"):
             resolver = sid_resolver or _resolve_account_sid
             resolved_sid = (resolver(raw_user) or "").lower()
             if user_sid_l and resolved_sid == user_sid_l:
                 matches_current_user = True
-    elif raw_group:
-        if raw_group.lower() in _INTERACTIVE_USER_GROUPS and logon_type in _INTERACTIVE_LOGON_TYPES:
-            matches_current_user = True
+    elif raw_group and raw_group.lower() in _INTERACTIVE_USER_GROUPS and logon_type in _INTERACTIVE_LOGON_TYPES:
+        matches_current_user = True
 
     if not matches_current_user:
         return False
@@ -249,8 +245,8 @@ class WindowsLogonTaskStore:
             import pythoncom
 
             pythoncom.CoUninitialize()
-        except Exception:
-            pass
+        except (ImportError, pywintypes.com_error) as exc:
+            logger.debug(f"释放计划任务 COM 会话失败: {exc}")
 
     @contextmanager
     def session(self) -> Iterator[None]:
@@ -284,14 +280,14 @@ class WindowsLogonTaskStore:
 
         try:
             return self._run_in_session(_scan)
-        except Exception as exc:
+        except pywintypes.com_error as exc:
             logger.debug(f"枚举登录计划任务失败（已跳过）: {exc}")
             return []
 
     def _collect(self, folder: Any, user_sid: str, account_names: set[str], out: list[str]) -> None:
         try:
             tasks = folder.GetTasks(1)
-        except Exception:
+        except pywintypes.com_error:
             tasks = ()
         for task in tasks:
             try:
@@ -300,25 +296,27 @@ class WindowsLogonTaskStore:
                 path = str(task.Path)
                 if is_eligible_logon_task(path, str(task.Xml), user_sid=user_sid, account_names=account_names):
                     out.append(path)
-            except Exception:
+            except pywintypes.com_error as exc:
+                logger.debug(f"读取登录计划任务失败，跳过当前条目: {exc}")
                 continue
 
         try:
             subfolders = folder.GetFolders(0)
-        except Exception:
+        except pywintypes.com_error:
             subfolders = ()
         for child in subfolders:
             try:
                 child_path = str(child.Path)
                 if not _is_excluded_task_path(child_path + "\\"):
                     self._collect(child, user_sid, account_names, out)
-            except Exception:
+            except pywintypes.com_error as exc:
+                logger.debug(f"读取计划任务子目录失败，跳过当前目录: {exc}")
                 continue
 
     def is_enabled(self, task_path: str) -> bool | None:
         try:
             return self._run_in_session(lambda service: bool(service.GetFolder("\\").GetTask(task_path).Enabled))
-        except Exception:
+        except pywintypes.com_error:
             return None
 
     def set_enabled(self, task_path: str, enabled: bool) -> None:
@@ -337,7 +335,7 @@ def _startup_folder_path(*, common: bool) -> Path | None:
         csidl = shellcon.CSIDL_COMMON_STARTUP if common else shellcon.CSIDL_STARTUP
         raw = shell.SHGetFolderPath(0, csidl, None, 0)
         return Path(raw) if raw else None
-    except Exception:
+    except (ImportError, pywintypes.com_error, pywintypes.error):
         return None
 
 
@@ -525,7 +523,7 @@ def restore_pending_startup_guard(
                     except OSError as exc:
                         logger.warning(f"恢复自启守护备份项 {subkey_name} 失败，保留待下次重试: {exc}")
                         all_restored = False
-                    except Exception as exc:
+                    except pywintypes.com_error as exc:
                         logger.warning(f"恢复自启守护备份项 {subkey_name} 异常，保留待下次重试: {exc}")
                         all_restored = False
         except FileNotFoundError:
@@ -590,7 +588,7 @@ class StartupAppsLogonGuard:
                         with session_fn():
                             for path in target_tasks:
                                 self._try_disable_task(path)
-                    except Exception as exc:
+                    except pywintypes.com_error as exc:
                         logger.debug(f"打开计划任务会话失败（已跳过）: {exc}")
                 else:
                     for path in target_tasks:
@@ -673,7 +671,7 @@ class StartupAppsLogonGuard:
                 self._reg.SetValueEx(backup, "Task", 0, self._reg.REG_SZ, task_path)
             self._task_store.set_enabled(task_path, False)
             self.disabled_tasks.append(task_path)
-        except Exception as exc:
+        except (OSError, pywintypes.com_error) as exc:
             if backup_name is not None:
                 self._delete_backup_key(backup_name)
             self.failed_tasks.append(task_path)
@@ -688,10 +686,7 @@ class StartupAppsLogonGuard:
             self._timer = None
         if timer is not None:
             timer.cancel()
-        try:
-            atexit.unregister(self.restore)
-        except Exception:
-            pass
+        atexit.unregister(self.restore)
         restore_pending_startup_guard(
             backup_path=self._backup_path,
             backup_hive=self._backup_hive,

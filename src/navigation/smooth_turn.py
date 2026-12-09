@@ -207,10 +207,10 @@ class SmoothTurnServo:
                 if self.reverse_adjusts >= int(cfg.max_reverse_adjusts):
                     return None
                 self.reverse_adjusts += 1
-                mag = int(round(abs(err) * cfg.fine_kp))
+                mag = round(abs(err) * cfg.fine_kp)
                 mag = max(int(cfg.reverse_min_dx), min(int(cfg.reverse_max_dx), mag))
                 return (-self.turn_sign * mag, "fine_reverse_adjust")
-            mag = int(round(abs(err) * cfg.fine_kp))
+            mag = round(abs(err) * cfg.fine_kp)
             mag = max(int(cfg.fine_min_dx), min(int(cfg.fine_max_dx), mag))
             rem = cfg.max_total_dx - prog
             if rem > 0:
@@ -219,7 +219,7 @@ class SmoothTurnServo:
 
         if prog < cfg.ramp_end_dx:
             ratio = float(prog) / float(max(1, cfg.ramp_end_dx))
-            mag = int(round(cfg.ramp_min_dx + (cfg.ramp_max_dx - cfg.ramp_min_dx) * ratio))
+            mag = round(cfg.ramp_min_dx + (cfg.ramp_max_dx - cfg.ramp_min_dx) * ratio)
             tag = "ramp_up"
         elif prog < cfg.cruise_end_dx:
             mag = int(cfg.cruise_dx)
@@ -272,8 +272,7 @@ class SmoothTurnServo:
             self._start_at = now_f
         elapsed = now_f - self._start_at
         prog = self.progress_yaw_dx
-        if prog > self.max_progress_yaw_dx:
-            self.max_progress_yaw_dx = prog
+        self.max_progress_yaw_dx = max(self.max_progress_yaw_dx, prog)
 
         if prog >= cfg.min_turn_dx or (self.max_progress_yaw_dx >= cfg.min_turn_dx and self.reverse_adjusts > 0):
             if int(oc_px) >= cfg.min_ocean_px and obs_side in ("left", "right"):
@@ -328,7 +327,7 @@ class SmoothTurnServo:
                     )
             self.edge_confirm_streak = 0
 
-        max_abs_budget = int(round(cfg.max_total_dx * 1.35))
+        max_abs_budget = round(cfg.max_total_dx * 1.35)
         if prog >= cfg.max_total_dx or elapsed >= cfg.max_duration_s or self.total_abs_dx >= max_abs_budget:
             return self._enter_rollback()
 

@@ -9,12 +9,12 @@
 
 from __future__ import annotations
 
+import time as wall_time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-import time as wall_time
-from typing import Any
+from typing import Any, ClassVar
 
 import cv2
 import numpy as np
@@ -113,7 +113,7 @@ def _load_bgr_template(path: Path) -> np.ndarray | None:
 class RhythmVision:
     """阿莱舞台「节奏挑战」横幅与主持人姿态检测器。"""
 
-    _HOST_FILES: dict[str, tuple[str, ...]] = {
+    _HOST_FILES: ClassVar[dict[str, tuple[str, ...]]] = {
         "IDLE": ("host_idle_1.png", "host_idle_2.png"),
         "A": ("host_a.png", "host_a_on.png"),
         "D": ("host_d.png", "host_d_on.png"),
@@ -296,10 +296,8 @@ def parse_listen_notes(
             run_peak_margin = s.margin
             while run_end < len(window) and window[run_end].pose == pose:
                 rs = window[run_end]
-                if rs.score > run_peak_score:
-                    run_peak_score = rs.score
-                if rs.margin > run_peak_margin:
-                    run_peak_margin = rs.margin
+                run_peak_score = max(run_peak_score, rs.score)
+                run_peak_margin = max(run_peak_margin, rs.margin)
                 run_end += 1
                 if (rs.t - s.t) >= 0.25:
                     break
@@ -314,36 +312,38 @@ def parse_listen_notes(
                 run_peak_score >= POSE_RUN_MIN_PEAK_SCORE
                 and run_peak_margin >= POSE_RUN_MIN_PEAK_MARGIN
             )
-            if (next_agrees or strong_single) and run_confirmed:
-                if not notes or (s.t - last_note_t) >= min_pose_gap:
-                    notes.append(RhythmNote(offset=s.t - t_listen, key=pose, kind="POSE"))
-                    cur_active = pose
-                    last_note_t = s.t
-                    motion_armed = False
-                    valley_motion = 999.0
-                    onset_peak_motion = s.motion
-                    active_peak_score = s.score
-                    recent_trough_score = 1.0
-                    recent_trough_t = -1e9
-                    retrig_settle_t = -1e9
+            if (
+                ((next_agrees or strong_single) and run_confirmed)
+                and (not notes or (s.t - last_note_t) >= min_pose_gap)
+            ):
+                notes.append(RhythmNote(offset=s.t - t_listen, key=pose, kind="POSE"))
+                cur_active = pose
+                last_note_t = s.t
+                motion_armed = False
+                valley_motion = 999.0
+                onset_peak_motion = s.motion
+                active_peak_score = s.score
+                recent_trough_score = 1.0
+                recent_trough_t = -1e9
+                retrig_settle_t = -1e9
         else:
             dt_since_note = s.t - last_note_t
             if s.score > active_peak_score:
                 active_peak_score = s.score
                 recent_trough_score = s.score
                 recent_trough_t = s.t
-            elif dt_since_note >= 0.045:
-                if (s.t - recent_trough_t) > 0.16 or s.score < recent_trough_score:
-                    recent_trough_score = s.score
-                    recent_trough_t = s.t
+            elif (
+                (dt_since_note >= 0.045)
+                and ((s.t - recent_trough_t) > 0.16 or s.score < recent_trough_score)
+            ):
+                recent_trough_score = s.score
+                recent_trough_t = s.t
 
             if dt_since_note < 0.045 or s.t < retrig_settle_t:
-                if s.motion > onset_peak_motion:
-                    onset_peak_motion = s.motion
+                onset_peak_motion = max(onset_peak_motion, s.motion)
                 continue
 
-            if s.motion < valley_motion:
-                valley_motion = s.motion
+            valley_motion = min(valley_motion, s.motion)
 
             adaptive_arm = max(RETRIG_ARM_MOTION, onset_peak_motion * 0.60)
             if not motion_armed and (
@@ -671,15 +671,14 @@ def run_rhythm_session(
                 wait = max(0.0, listen_min_step_sec - elapsed)
                 if wait > 0.002 and not sleep_fn(wait):
                     break
-            elif elapsed < listen_min_step_sec:
-                if not _precision_wait(
-                    loop_start + listen_min_step_sec,
-                    now_fn=now_fn,
-                    sleep_fn=sleep_fn,
-                    is_stopped=is_stopped,
-                    real_clock=True,
-                ):
-                    break
+            elif elapsed < listen_min_step_sec and not _precision_wait(
+                loop_start + listen_min_step_sec,
+                now_fn=now_fn,
+                sleep_fn=sleep_fn,
+                is_stopped=is_stopped,
+                real_clock=True,
+            ):
+                break
             continue
 
         elapsed = now_fn() - loop_start

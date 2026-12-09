@@ -16,9 +16,9 @@ from __future__ import annotations
 import codecs
 import configparser
 import os
-from pathlib import Path
 import struct
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 GAME_EXE_NAME = "PetitPlanet.exe"
 LAUNCHER_EXE_NAMES = ("launcher.exe", "hyp.exe")

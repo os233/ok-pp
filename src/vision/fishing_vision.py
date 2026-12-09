@@ -5,19 +5,19 @@ Kept in a registration-free module so both `action/fishing.py` and
 """
 from __future__ import annotations
 
+import math
+import re
 from collections import Counter, deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-import math
 from pathlib import Path
-import re
 
 import cv2
 import numpy as np
+from ok.child_session.protocol import AgentError
 
 from src.core.fish_rarity import ALL_KNOWN_FISH_NAMES, normalize_fish_lookup_name
 from src.vision.paths import vision_path
-
 
 BAG_FULL_KEYWORDS = ("背包已满", "背包空间不足", "背包满了", "鱼竿损坏", "工具耐久", "鱼饵不足", "没有鱼饵")
 NO_STAMINA_KEYWORDS = ("没有力气", "无法使用工具", "食用食物", "体力不足", "饱食度不足")
@@ -159,17 +159,21 @@ def extract_catch_info(texts: Iterable[str], *, dialogue_only: bool = False) -> 
         bracket_match = _BRACKET_NAME_RE.search(joined_spaced)
         if bracket_match:
             candidate = _NON_NAME_CHARS_RE.sub("", bracket_match.group(1))
-            if 2 <= len(candidate) <= 10 and _CJK_RE.search(candidate):
-                if not any(bad in candidate for bad in _HARVEST_IGNORE_SUBSTRINGS):
-                    return CatchOcrResult(name=candidate, is_radiant=is_radiant)
+            if (
+                (2 <= len(candidate) <= 10 and _CJK_RE.search(candidate))
+                and (not any(bad in candidate for bad in _HARVEST_IGNORE_SUBSTRINGS))
+            ):
+                return CatchOcrResult(name=candidate, is_radiant=is_radiant)
 
         # 3. Future-species clause-tail fallback for descriptive sentences not yet in static catalog.
         tail_match = _DIALOGUE_TAIL_NAME_RE.search(core)
         if tail_match:
             candidate = _NON_NAME_CHARS_RE.sub("", tail_match.group(1))
-            if 2 <= len(candidate) <= 10 and _CJK_RE.search(candidate):
-                if not any(bad in candidate for bad in _HARVEST_IGNORE_SUBSTRINGS):
-                    return CatchOcrResult(name=candidate, is_radiant=is_radiant)
+            if (
+                (2 <= len(candidate) <= 10 and _CJK_RE.search(candidate))
+                and (not any(bad in candidate for bad in _HARVEST_IGNORE_SUBSTRINGS))
+            ):
+                return CatchOcrResult(name=candidate, is_radiant=is_radiant)
 
         # 4. Short prefix-stripped fallback.
         for raw in lines:
@@ -179,18 +183,20 @@ def extract_catch_info(texts: Iterable[str], *, dialogue_only: bool = False) -> 
             cleaned = _LEADING_PREFIX_RE.sub("", cleaned)
             cleaned = _TRAILING_QTY_RE.sub("", cleaned)
             cleaned = _NON_NAME_CHARS_RE.sub("", cleaned)
-            if 2 <= len(cleaned) <= 10 and _CJK_RE.search(cleaned):
-                if not any(bad in cleaned for bad in _HARVEST_IGNORE_SUBSTRINGS):
-                    return CatchOcrResult(name=cleaned, is_radiant=is_radiant)
+            if (2 <= len(cleaned) <= 10 and _CJK_RE.search(cleaned)) and (
+                not any(bad in cleaned for bad in _HARVEST_IGNORE_SUBSTRINGS)
+            ):
+                return CatchOcrResult(name=cleaned, is_radiant=is_radiant)
         return CatchOcrResult(name=None, is_radiant=is_radiant)
 
     # Non-dialogue (left-side gain toast): bracket -> exact/alias known fish -> cleaned text.
     bracket_match = _BRACKET_NAME_RE.search(joined_spaced)
     if bracket_match:
         candidate = _NON_NAME_CHARS_RE.sub("", bracket_match.group(1))
-        if 2 <= len(candidate) <= 10 and _CJK_RE.search(candidate):
-            if not any(bad in candidate for bad in _HARVEST_IGNORE_SUBSTRINGS):
-                return CatchOcrResult(name=candidate, is_radiant=is_radiant)
+        if (2 <= len(candidate) <= 10 and _CJK_RE.search(candidate)) and (
+            not any(bad in candidate for bad in _HARVEST_IGNORE_SUBSTRINGS)
+        ):
+            return CatchOcrResult(name=candidate, is_radiant=is_radiant)
 
     for raw in lines:
         cleaned = _RADIANT_SUFFIX_RE.sub("", raw)
@@ -298,9 +304,9 @@ def classify_catch_toast_rarity(
         return ("unknown", None)
 
     med_b, med_g, med_r = (
-        int(round(float(np.median(pts[:, 0])))),
-        int(round(float(np.median(pts[:, 1])))),
-        int(round(float(np.median(pts[:, 2])))),
+        round(float(np.median(pts[:, 0]))),
+        round(float(np.median(pts[:, 1]))),
+        round(float(np.median(pts[:, 2]))),
     )
     med_bgr = (med_b, med_g, med_r)
 
@@ -706,15 +712,15 @@ class FishingVision:
             bh, bw = bite.shape[:2]
             max_dim = 0
             for scale in BITE_SCALES:
-                sw = max(8, int(round(bw * scale)))
-                sh = max(8, int(round(bh * scale)))
+                sw = max(8, round(bw * scale))
+                sh = max(8, round(bh * scale))
                 interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC
                 scaled = bite if abs(scale - 1.0) < 1e-6 else cv2.resize(bite, (sw, sh), interpolation=interp)
                 scaled_c = np.ascontiguousarray(scaled)
                 self._bite_templates.append((scale, scaled_c))
                 max_dim = max(max_dim, sw, sh)
-                hw = max(5, int(round(sw * 0.5)))
-                hh = max(5, int(round(sh * 0.5)))
+                hw = max(5, round(sw * 0.5))
+                hh = max(5, round(sh * 0.5))
                 half = cv2.resize(scaled_c, (hw, hh), interpolation=cv2.INTER_AREA)
                 self._bite_templates_half.append((scale, np.ascontiguousarray(half)))
             if max_dim > 0:
@@ -870,7 +876,7 @@ class FishingVision:
             cc_h = cv2.matchTemplate(crop_half, tpl_h, cv2.TM_CCOEFF_NORMED)
             _, mv, _, ml = cv2.minMaxLoc(cc_h)
             if float(mv) >= coarse_thresh:
-                peaks.append((float(mv), int(round(int(ml[0]) * sx)), int(round(int(ml[1]) * sy))))
+                peaks.append((float(mv), round(int(ml[0]) * sx), round(int(ml[1]) * sy)))
         peaks.sort(key=lambda item: item[0], reverse=True)
         chosen: list[tuple[int, int]] = []
         for _, px, py in peaks:
@@ -1115,15 +1121,15 @@ class FishingVision:
                 t = (i + 0.5) / sample_count
                 cx = x1 + (x2 - x1) * t
                 cy = y1 + (y2 - y1) * t
-                center_x, center_y = int(round(cx)), int(round(cy))
+                center_x, center_y = round(cx), round(cy)
                 if not (0 <= center_x < rw and 0 <= center_y < rh):
                     continue
                 found_center = False
                 center_red = -999
                 peak_d = 0
                 for d in (0, -1, 1, -2, 2):
-                    px = int(round(cx + nx * d))
-                    py = int(round(cy + ny * d))
+                    px = round(cx + nx * d)
+                    py = round(cy + ny * d)
                     if 0 <= px < rw and 0 <= py < rh:
                         rv = int(redness[py, px])
                         if rv > center_red:
@@ -1141,15 +1147,15 @@ class FishingVision:
                 pcy = cy + ny * peak_d
                 width = 1
                 for step in range(1, 11):
-                    px = int(round(pcx + nx * step))
-                    py = int(round(pcy + ny * step))
+                    px = round(pcx + nx * step)
+                    py = round(pcy + ny * step)
                     if 0 <= px < rw and 0 <= py < rh and red_mask[py, px] > 0:
                         width += 1
                     else:
                         break
                 for step in range(1, 11):
-                    px = int(round(pcx - nx * step))
-                    py = int(round(pcy - ny * step))
+                    px = round(pcx - nx * step)
+                    py = round(pcy - ny * step)
                     if 0 <= px < rw and 0 <= py < rh and red_mask[py, px] > 0:
                         width += 1
                     else:
@@ -1160,14 +1166,14 @@ class FishingVision:
                 pos_flank: list[int] = []
                 neg_flank: list[int] = []
                 for d in (7, 9, 12):
-                    px = int(round(pcx + nx * d))
-                    py = int(round(pcy + ny * d))
+                    px = round(pcx + nx * d)
+                    py = round(pcy + ny * d)
                     if 0 <= px < rw and 0 <= py < rh:
                         if red_mask[py, px] > 0:
                             flank_red_hits += 1
                         pos_flank.append(int(redness[py, px]))
-                    px = int(round(pcx - nx * d))
-                    py = int(round(pcy - ny * d))
+                    px = round(pcx - nx * d)
+                    py = round(pcy - ny * d)
                     if 0 <= px < rw and 0 <= py < rh:
                         if red_mask[py, px] > 0:
                             flank_red_hits += 1
@@ -1329,9 +1335,7 @@ def make_pre_eat_ready_fn(
             return False
         if check_call_popup and detect_incoming_call_popup(frame) is not None:
             return False
-        if has_dialogue and detect_dialogue(frame) is not None:
-            return False
-        return True
+        return not (has_dialogue and detect_dialogue(frame) is not None)
 
     return _ready
 
@@ -1442,7 +1446,7 @@ def is_hdr_tonemap_active(controller) -> bool:
         return False
     try:
         info = controller.info
-    except Exception:
+    except (AgentError, OSError):
         return False
     return isinstance(info, dict) and info.get("hdr_tonemap") is True
 
@@ -1456,7 +1460,7 @@ def _detect_windows_hdr_active(controller=None) -> bool:
     if controller is not None:
         try:
             info = controller.info
-        except Exception:
+        except (AgentError, OSError):
             info = None
         if isinstance(info, dict):
             mon_hdr = info.get("hdr_monitor_active")
@@ -1843,10 +1847,10 @@ def detect_incoming_call_popup(bgr: np.ndarray | None) -> tuple[int, int] | None
     else:
         sx = fw / 1280.0
         sy = fh / 720.0
-        x0 = max(0, min(fw - 1, int(round(rx * sx))))
-        y0 = max(0, min(fh - 1, int(round(ry * sy))))
-        x1 = max(x0 + 1, min(fw, int(round((rx + rw) * sx))))
-        y1 = max(y0 + 1, min(fh, int(round((ry + rh) * sy))))
+        x0 = max(0, min(fw - 1, round(rx * sx)))
+        y0 = max(0, min(fh - 1, round(ry * sy)))
+        x1 = max(x0 + 1, min(fw, round((rx + rw) * sx)))
+        y1 = max(y0 + 1, min(fh, round((ry + rh) * sy)))
         cap_bgr = cv2.resize(bgr[y0:y1, x0:x1], (rw, rh), interpolation=cv2.INTER_AREA)
 
     hsv = cv2.cvtColor(cap_bgr, cv2.COLOR_BGR2HSV)
@@ -1876,7 +1880,7 @@ def detect_incoming_call_popup(bgr: np.ndarray | None) -> tuple[int, int] | None
     gcy = 134.0 + float(gys.mean())
     if not (42.0 <= (gcx - rcx) <= 72.0 and abs(gcy - rcy) <= 10.0):
         return None
-    return (int(round(rcx)), int(round(rcy)))
+    return (round(rcx), round(rcy))
 
 
 def is_map_overlay_frame(bgr: np.ndarray) -> bool:
@@ -2101,7 +2105,7 @@ def ensure_fishing_rod_equipped(
             sel_frame = runtime.capture()
             if not _rod_highlighted(sel_frame, slot_xy):
                 # Stronger relative nudge (for locked pointer) + direct move (for unlocked cursor).
-                runtime.move_camera(int(round(vx * 1.4)), int(round(vy * 1.4)))
+                runtime.move_camera(round(vx * 1.4), round(vy * 1.4))
                 runtime.sleep(0.12)
                 sel_frame = runtime.capture()
             if not _rod_highlighted(sel_frame, slot_xy):

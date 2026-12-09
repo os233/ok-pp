@@ -24,8 +24,6 @@ BAZAAR_TARGET_OPTIONS: dict[str, int] = {
 class BazaarBridgeFishingTask(BasePPTask):
     """星空街市绕桥自动钓鱼任务：拱桥图集定位、H 形四桥角自动往返钓鱼与他人在钓抢鱼回避。"""
 
-    requires_foreground_input = True
-
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.name = "星空街市绕桥自动钓鱼"

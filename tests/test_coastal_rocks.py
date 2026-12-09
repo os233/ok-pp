@@ -175,6 +175,26 @@ def test_turnaround_never_accepts_best_heading_still_blocked_by_rock(monkeypatch
     assert engine._last_turnaround_found_coast is False
 
 
+@pytest.mark.parametrize("traversable", [False, True])
+def test_regular_rock_recovery_verifies_gray_candidate_instead_of_discarding_it(monkeypatch, traversable):
+    frame, ocean = _scene()
+    runtime = MagicMock(stopped=False)
+    runtime.capture.return_value = frame
+    monkeypatch.setattr(engine_module, "segment_open_ocean", lambda *_a, **_kw: ocean)
+    monkeypatch.setattr(engine_module, "extend_ocean_with_surf", lambda _f, mask: mask)
+    monkeypatch.setattr(engine_module, "detect_ocean_side", lambda *_a, **_kw: "left")
+    coast = SimpleNamespace(has_ahead_coast=True, steer_err_x=0, front_ocean_ratio=.83, inland_ocean_ratio=.1)
+    monkeypatch.setattr(engine_module, "analyze_coastline", lambda *_a, **_kw: coast)
+    monkeypatch.setattr(engine_module, "_ahead_corridor_water_ratio", lambda _m: .12)
+    engine = CoastalFishingEngine()
+    engine._walk_guarded = MagicMock()
+    engine._pitch_to_top_down = MagicMock()
+    engine._verify_rock_turnaround = MagicMock(return_value=(traversable, 0))
+    engine._turn_around(runtime, MagicMock(), "right", desired_offset_px=45, recovery_level=1, verify_rock=True)
+    assert engine._last_turnaround_found_coast is traversable
+    assert 1 <= engine._verify_rock_turnaround.call_count <= 2
+
+
 def test_reacquire_does_not_invent_a_side_when_only_front_ocean_is_visible(monkeypatch):
     frame, ocean = _scene()
     runtime = MagicMock(stopped=False)
@@ -199,7 +219,9 @@ def test_rock_postcheck_respects_existing_smooth_turn_alignment_tolerance(
     clear = clear[:, ::-1].copy()
     clear_ocean = ocean[:, ::-1].copy()
     runtime = MagicMock(stopped=False)
-    runtime.capture.side_effect = [blocked, blocked, blocked, clear, clear]
+    frames = iter([blocked, blocked, blocked])
+    runtime.capture.side_effect = lambda: next(frames, clear)
+    runtime.task.loop.side_effect = lambda **_kw: iter(range(12))
     runtime._foreground_input.return_value.bindings = {"forward": "w"}
     monkeypatch.setattr(engine_module, "FishingVision", lambda: SimpleNamespace(tool_tab_ready=False))
     monkeypatch.setattr(engine_module, "DialogueDetector", lambda: SimpleNamespace(detect=lambda _f: None))
@@ -229,11 +251,203 @@ def test_rock_postcheck_respects_existing_smooth_turn_alignment_tolerance(
     engine = CoastalFishingEngine()
     engine._pitch_to_top_down = MagicMock()
     engine._try_smooth_turn_with_streak = MagicMock(return_value=("smooth_turned", "left", 0))
-    engine._walk_guarded = MagicMock(side_effect=["stalled", "done"])
+    engine._last_smooth_turn_net_yaw_dx = 1500
+    probes = iter(["stalled"])
+    engine._walk_guarded = MagicMock(side_effect=lambda *_a, **_kw: next(probes, "done"))
+    engine._turn_around = MagicMock(return_value="left")
+    engine._last_turnaround_found_coast = True
     expected = accepted and corridor_water <= 0.28 and (not gray_candidate or progress > 1)
     assert engine.execute(runtime, {"patrol_only": True, "patrol_profile": "contour_2d_walk"}) is expected
     engine._try_smooth_turn_with_streak.assert_called_once()
     runtime._foreground_input.return_value.release.assert_called_once()
+
+
+@pytest.mark.parametrize("target_side", ["left", "right"])
+@pytest.mark.parametrize("recovery", ["settle", "fallback", "blocked", "wrong_side", "cancel"])
+def test_rock_turn_rechecks_before_resuming_and_bounds_recovery(monkeypatch, target_side, recovery):
+    blocked, ocean = _scene()
+    clear, _ = _scene(box=(200, 140, 180, 150))
+    old_side = "right" if target_side == "left" else "left"
+    runtime = MagicMock(stopped=False)
+    frames = iter([blocked, blocked, blocked])
+    runtime.capture.side_effect = lambda: next(frames, clear)
+    runtime.task.loop.side_effect = lambda **_kw: iter(range(8))
+    adapter = runtime._foreground_input.return_value
+    adapter.bindings = {"forward": "w"}
+    monkeypatch.setattr(engine_module, "FishingVision", lambda: SimpleNamespace(tool_tab_ready=False))
+    monkeypatch.setattr(engine_module, "DialogueDetector", lambda: SimpleNamespace(detect=lambda _f: None))
+    monkeypatch.setattr(engine_module, "segment_open_ocean", lambda *_a, **_kw: ocean)
+    monkeypatch.setattr(engine_module, "segment_coastal_scene", lambda *_a, **_kw: (ocean, np.zeros_like(ocean)))
+    monkeypatch.setattr(engine_module, "extend_ocean_with_surf", lambda _f, mask, **_kw: mask)
+    monkeypatch.setattr(engine_module, "detect_ocean_side", lambda f, **_kw: old_side if f is blocked else target_side)
+    monkeypatch.setattr(engine_module, "analyze_rock_obstacle", lambda f, **_kw: SimpleNamespace(
+        detected=f is blocked, area_px=10717, near_px=3414,
+    ))
+    coast = SimpleNamespace(has_ahead_coast=True, steer_err_x=0, inland_ocean_ratio=0, ocean_ratio=.2)
+    monkeypatch.setattr(engine_module, "analyze_coastline", lambda *_a, **_kw: coast)
+    checks = [0]
+    recovered = [False]
+
+    def corridor(_mask):
+        checks[0] += 1
+        if (recovery == "settle" and checks[0] > 1) or recovered[0]:
+            return .12
+        return .35
+
+    monkeypatch.setattr(engine_module, "_ahead_corridor_water_ratio", corridor)
+    engine = CoastalFishingEngine()
+    engine._pitch_to_top_down = MagicMock()
+    engine._walk_guarded = MagicMock(return_value="stalled")
+    engine._last_smooth_turn_net_yaw_dx = 1500 if old_side == "right" else -1500
+    turning = [False]
+
+    def smooth(*_a, **_kw):
+        turning[0] = True
+        return "smooth_turned", target_side, 0
+
+    engine._try_smooth_turn_with_streak = MagicMock(side_effect=smooth)
+    actions = []
+    engine._unwind_yaw = MagicMock(side_effect=lambda *_a: actions.append("unwind"))
+    yaw_before_fallback = [0]
+
+    def fallback(*_a, **kw):
+        actions.append("fallback")
+        yaw_before_fallback[0] = sum(call.args[0] for call in runtime.move_camera.call_args_list)
+        assert kw["recovery_level"] >= 1
+        recovered[0] = recovery == "fallback"
+        engine._last_turnaround_found_coast = True
+        return old_side if recovery == "wrong_side" else target_side
+
+    engine._turn_around = MagicMock(side_effect=fallback)
+
+    def on_log(message, **_kw):
+        if message.startswith("石礁掉头复核通过"):
+            actions.append("resume")
+            runtime.stopped = True
+
+    runtime.log.side_effect = on_log
+    if recovery == "cancel":
+        def cancel(_seconds):
+            if turning[0]:
+                runtime.stopped = True
+
+        runtime.sleep.side_effect = cancel
+    result = engine.execute(runtime, {"patrol_only": True, "patrol_profile": "contour_2d_walk"})
+    if recovery == "settle":
+        assert result is True
+        assert checks[0] >= 3
+        assert actions == ["resume"]
+        engine._turn_around.assert_not_called()
+    elif recovery == "fallback":
+        assert result is True
+        assert actions == ["unwind", "fallback", "resume"]
+        engine._turn_around.assert_called_once()
+    elif recovery in ("blocked", "wrong_side"):
+        assert result is False
+        assert actions == ["unwind", "fallback"]
+        engine._turn_around.assert_called_once()
+        assert checks[0] <= 16
+        engine._unwind_yaw.assert_called_once_with(
+            runtime, engine._last_smooth_turn_net_yaw_dx + yaw_before_fallback[0],
+        )
+    else:
+        assert result is False
+        engine._turn_around.assert_not_called()
+    adapter._down.assert_not_called()
+    adapter.release.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("response", "progress", "after_water", "expected"),
+    [(0.9, 8, .12, True), (0.39, 8, .12, False), (0.9, 1, .12, False), (0.9, 8, .35, False)],
+)
+def test_rock_turn_requires_real_progress_and_rechecks_after_movement(
+    monkeypatch, response, progress, after_water, expected,
+):
+    frame, ocean = _scene()
+    runtime = MagicMock(stopped=False)
+    runtime.capture.return_value = frame
+    runtime.task.loop.side_effect = lambda **_kw: iter(range(8))
+    moved = [False]
+    monkeypatch.setattr(engine_module, "segment_coastal_scene", lambda *_a, **_kw: (ocean, None))
+    monkeypatch.setattr(engine_module, "extend_ocean_with_surf", lambda _f, mask, **_kw: mask)
+    monkeypatch.setattr(engine_module, "detect_ocean_side", lambda *_a, **_kw: "left")
+    monkeypatch.setattr(engine_module, "_ahead_corridor_water_ratio", lambda _m: after_water if moved[0] else .12)
+    coast = SimpleNamespace(has_ahead_coast=True, steer_err_x=0, inland_ocean_ratio=0)
+    monkeypatch.setattr(engine_module, "analyze_coastline", lambda *_a, **_kw: coast)
+    engine = CoastalFishingEngine()
+
+    def probe(*_a, **_kw):
+        moved[0] = True
+        return "done"
+
+    engine._walk_guarded = MagicMock(side_effect=probe)
+    monkeypatch.setattr(engine_module, "coastal_forward_progress", lambda *_a, **_kw: (response, progress))
+    ok, _ = engine._verify_rock_turnaround(runtime, MagicMock(), "left", desired_offset_px=45)
+    assert ok is expected
+    engine._walk_guarded.assert_called_once()
+    assert runtime.capture.call_count >= (5 if expected else 3)
+
+
+@pytest.mark.parametrize(("dx", "dy", "expected"), [(0, 8, True), (20, 0, False), (45, 0, False), (0, 0, False)])
+def test_rock_turn_uses_landmarks_when_camera_rotation_invalidates_strip_registration(monkeypatch, dx, dy, expected):
+    noise = np.random.default_rng(17).integers(40, 180, (720, 1280), np.uint8)
+    before = cv2.cvtColor(cv2.GaussianBlur(noise, (3, 3), 0), cv2.COLOR_GRAY2BGR)
+    transform = cv2.getRotationMatrix2D((640, 420), 3, 1)
+    transform[:, 2] += (dx, dy)
+    after = cv2.warpAffine(before, transform, (1280, 720))
+    assert coastal_forward_progress(before, after, ocean_side="left")[0] < .40
+    runtime = MagicMock(stopped=False)
+    frames = iter([before, before])
+    runtime.capture.side_effect = lambda: next(frames, after)
+    runtime.task.loop.side_effect = lambda **_kw: iter(range(8))
+    ocean = np.zeros((720, 1280), np.uint8)
+    monkeypatch.setattr(engine_module, "segment_coastal_scene", lambda *_a, **_kw: (ocean, None))
+    monkeypatch.setattr(engine_module, "extend_ocean_with_surf", lambda _f, mask, **_kw: mask)
+    monkeypatch.setattr(engine_module, "detect_ocean_side", lambda *_a, **_kw: "left")
+    monkeypatch.setattr(engine_module, "_ahead_corridor_water_ratio", lambda _m: .12)
+    coast = SimpleNamespace(has_ahead_coast=True, steer_err_x=0, inland_ocean_ratio=0)
+    monkeypatch.setattr(engine_module, "analyze_coastline", lambda *_a, **_kw: coast)
+    monkeypatch.setattr(engine_module, "analyze_rock_obstacle", lambda *_a, **_kw: SimpleNamespace(detected=True))
+    engine = CoastalFishingEngine()
+    engine._walk_guarded = MagicMock(return_value="done")
+    ok, _ = engine._verify_rock_turnaround(runtime, MagicMock(), "left", desired_offset_px=45)
+    assert ok is expected
+    engine._walk_guarded.assert_called_once()
+
+
+@pytest.mark.parametrize("scenario", ["flicker", "lost", "rejected", "timeout"])
+def test_rock_turn_verification_is_bounded_and_never_walks_without_stable_coast(monkeypatch, scenario):
+    from types import MethodType
+
+    from src.tasks.BasePPTask import BasePPTask
+
+    frame, ocean = _scene()
+    now = [0.0]
+    runtime = MagicMock(stopped=False)
+    runtime.capture.return_value = frame
+    runtime.sleep.side_effect = lambda seconds: now.__setitem__(0, now[0] + seconds)
+    task = SimpleNamespace(active_time=lambda: now[0], executor=None)
+    task.loop = MethodType(BasePPTask.loop, task)
+    runtime.task = task
+    monkeypatch.setattr(engine_module, "segment_coastal_scene", lambda *_a, **_kw: (ocean, None))
+    monkeypatch.setattr(engine_module, "extend_ocean_with_surf", lambda _f, mask, **_kw: mask)
+    monkeypatch.setattr(engine_module, "detect_ocean_side", lambda *_a, **_kw: None if scenario == "lost" else "right")
+    ratios = iter([.12, .35] * 10)
+    monkeypatch.setattr(engine_module, "_ahead_corridor_water_ratio", lambda _m: next(ratios) if scenario == "flicker" else .35)
+    coast = SimpleNamespace(has_ahead_coast=True, steer_err_x=0, inland_ocean_ratio=0)
+    monkeypatch.setattr(engine_module, "analyze_coastline", lambda *_a, **_kw: coast)
+    engine = CoastalFishingEngine()
+    engine._walk_guarded = MagicMock()
+    runtime.move_camera.return_value = scenario != "rejected"
+    ok, yaw = engine._verify_rock_turnaround(runtime, MagicMock(), "right", desired_offset_px=45)
+    assert ok is False
+    engine._walk_guarded.assert_not_called()
+    assert runtime.capture.call_count <= 18
+    assert runtime.move_camera.call_count <= 2
+    assert yaw == (-50 if scenario in ("flicker", "timeout") else 0)
+    if scenario == "lost":
+        runtime.move_camera.assert_not_called()
 
 
 def test_guarded_probe_rejected_movement_releases_only_accepted_keys():

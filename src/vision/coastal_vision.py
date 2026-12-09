@@ -16,17 +16,21 @@ Provides four geometry- and optics-based detectors normalized to 1280x720:
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-import math
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-from src.vision.coastal_ai import analyze_pier_obstacle, get_coastal_segmenter, get_fish_detector, get_reticle_classifier
+from src.vision.coastal_ai import (
+    analyze_pier_obstacle,
+    get_coastal_segmenter,
+    get_fish_detector,
+    get_reticle_classifier,
+)
 from src.vision.paths import vision_path
-
 
 COAST_RED_LINE_ROI = (80, 100, 1120, 480)
 PLAYER_SCREEN_CENTER = (640.0, 420.0)
@@ -725,9 +729,10 @@ def _segment_open_ocean_static(
         for lbl in range(1, num_h):
             if st_h[lbl, cv2.CC_STAT_AREA] <= 28000:
                 x, y, bw, bh, _ = st_h[lbl]
-                if x > 0 and y > 0 and x + bw < fw and y + bh < fh:
-                    if float(np.mean(~not_surf[lbl_h == lbl])) < 0.25:
-                        ocean[lbl_h == lbl] = 255
+                if (x > 0 and y > 0 and x + bw < fw and y + bh < fh) and (
+                    float(np.mean(~not_surf[lbl_h == lbl])) < 0.25
+                ):
+                    ocean[lbl_h == lbl] = 255
 
         # Reject moonlit teal-blue inland grass (H ~ 94, B-G ~ 11..18, S ~ 198..223 reflecting
         # ambient moonlight red, textured grass blades) under cool night ambient lighting (no
@@ -784,6 +789,7 @@ def _segment_open_ocean_static(
         else np.zeros((fh, fw), dtype=np.uint8)
     )
     strict_area = int(np.count_nonzero(ocean))
+
     # Bright sunlit ocean (median V > 125) has R/B <= 0.24 everywhere in deep water;
     # returning early avoids creeping into bright turquoise shallow reefs (R/B ~ 0.25..0.32).
     # In dark night/overcast ocean (median V <= 125), atmospheric horizon haze often lifts
@@ -842,9 +848,10 @@ def _segment_open_ocean_static(
         for h_lbl in range(1, nh_s):
             if sh_s[h_lbl, cv2.CC_STAT_AREA] <= 28000:
                 x, y, bw, bh, _ = sh_s[h_lbl]
-                if x > 0 and y > 0 and x + bw < fw and y + bh < fh:
-                    if float(np.mean(~not_foam[lh_s == h_lbl])) < 0.30:
-                        ext[lh_s == h_lbl] = 255
+                if (x > 0 and y > 0 and x + bw < fw and y + bh < fh) and (
+                    float(np.mean(~not_foam[lh_s == h_lbl])) < 0.30
+                ):
+                    ext[lh_s == h_lbl] = 255
         return ext
 
     strict_med_v = float(np.median(vv[strict_seed])) if strict_area >= 20000 else 0.0
@@ -937,9 +944,10 @@ def _segment_open_ocean_static(
             for lbl in range(1, nh_d):
                 if sh_d[lbl, cv2.CC_STAT_AREA] <= 20000:
                     x, y, bw, bh, _ = sh_d[lbl]
-                    if x > 0 and y > 0 and x + bw < fw and y + bh < fh:
-                        if float(np.mean(dusk_foam[lh_d == lbl] > 0)) < 0.25:
-                            dusk_ocean[lh_d == lbl] = 255
+                    if (x > 0 and y > 0 and x + bw < fw and y + bh < fh) and (
+                        float(np.mean(dusk_foam[lh_d == lbl] > 0)) < 0.25
+                    ):
+                        dusk_ocean[lh_d == lbl] = 255
             return dusk_ocean
 
         # Brighter cool-slate sunset ocean fallback (V up to 128, edge-touching large water body).
@@ -1026,9 +1034,10 @@ def _segment_open_ocean_static(
             for lbl in range(1, nh_p):
                 if sh_p[lbl, cv2.CC_STAT_AREA] <= 20000:
                     x, y, bw, bh, _ = sh_p[lbl]
-                    if x > 0 and y > 0 and x + bw < fw and y + bh < fh:
-                        if float(np.mean(plum_foam[lh_p == lbl] > 0)) < 0.25:
-                            plum_ocean[lh_p == lbl] = 255
+                    if (x > 0 and y > 0 and x + bw < fw and y + bh < fh) and (
+                        float(np.mean(plum_foam[lh_p == lbl] > 0)) < 0.25
+                    ):
+                        plum_ocean[lh_p == lbl] = 255
             return plum_ocean
 
         # Sunlit morning / shallow tropical-teal coastal ocean fallback: under dawn or
@@ -1213,9 +1222,8 @@ def _extract_ema_tracked_ocean(
     for lbl in range(1, nh_e):
         if sh_e[lbl, cv2.CC_STAT_AREA] <= 22000:
             x, y, bw, bh, _ = sh_e[lbl]
-            if x > 0 and y > 0 and x + bw < fw and y + bh < fh:
-                if float(np.mean(~not_foam[lh_e == lbl])) < 0.25:
-                    ema_ocean[lh_e == lbl] = 255
+            if (x > 0 and y > 0 and x + bw < fw and y + bh < fh) and (float(np.mean(~not_foam[lh_e == lbl])) < 0.25):
+                ema_ocean[lh_e == lbl] = 255
 
     mask_s = ema_ocean[::8, ::8] > 0
     if int(np.count_nonzero(mask_s)) < 300:
@@ -1463,7 +1471,7 @@ def analyze_coastline(
     `steer_err_x < 0` means yaw left (`dx < 0`).
     """
     ocean = segment_open_ocean(bgr) if ocean_mask is None else ocean_mask
-    fh, fw = ocean.shape[:2]
+    _fh, fw = ocean.shape[:2]
     ocean_ratio = float(np.mean(ocean[110:600, :] > 0))
     front_band = ocean[110:260, 480:800]
     front_ocean_ratio = float(np.mean(front_band > 0)) if front_band.size else 0.0
@@ -1478,9 +1486,7 @@ def analyze_coastline(
             continue
         x0 = stats[lbl, cv2.CC_STAT_LEFT]
         x1 = x0 + stats[lbl, cv2.CC_STAT_WIDTH]
-        if ocean_side == "left" and x0 < fw // 2:
-            side_ocean[labels == lbl] = 255
-        elif ocean_side == "right" and x1 > fw // 2:
+        if ocean_side == "left" and x0 < fw // 2 or ocean_side == "right" and x1 > fw // 2:
             side_ocean[labels == lbl] = 255
 
     ahead_xs: list[float] = []
@@ -1544,14 +1550,14 @@ def plan_coastal_contour_2d(
         return None
     h, w = ocean_mask.shape[:2]
     scale = 0.25
-    sw = max(32, int(round(w * scale)))
-    sh = max(24, int(round(h * scale)))
+    sw = max(32, round(w * scale))
+    sh = max(24, round(h * scale))
 
     # 1. 去噪：仅保留接触画面外缘且面积足够的真实深海连通域（自动剔除内陆孤立水洼/发蓝礁石假海面），
     #    防止孤立假海面在陆地内部形成闭合等高环把巡逻箭头反向拉偏。
     oc_s = cv2.resize((ocean_mask > 0).astype(np.uint8) * 255, (sw, sh), interpolation=cv2.INTER_NEAREST)
     num_o, lbl_o, stats_o, _ = cv2.connectedComponentsWithStats(oc_s)
-    min_oc_s = max(20, int(round(4000.0 * scale * scale)))
+    min_oc_s = max(20, round(4000.0 * scale * scale))
     border_s = np.zeros((sh, sw), dtype=np.uint8)
     fallback_s = np.zeros((sh, sw), dtype=np.uint8)
     for lbl in range(1, num_o):
@@ -1572,7 +1578,7 @@ def plan_coastal_contour_2d(
     if pier_mask is not None and getattr(pier_mask, "ndim", 0) >= 2 and pier_mask.size > 0:
         pr_s = cv2.resize((pier_mask > 0).astype(np.uint8) * 255, (sw, sh), interpolation=cv2.INTER_NEAREST)
         num_p, lbl_p, stats_p, _ = cv2.connectedComponentsWithStats(pr_s)
-        min_pr_s = max(12, int(round(1200.0 * scale * scale)))
+        min_pr_s = max(12, round(1200.0 * scale * scale))
         clean_pr = np.zeros((sh, sw), dtype=np.uint8)
         for lbl in range(1, num_p):
             if int(stats_p[lbl, cv2.CC_STAT_AREA]) >= min_pr_s:
@@ -1767,8 +1773,8 @@ def _split_reticle_move(dx: int, dy: int, *, max_dy_chunk: int = 260) -> list[tu
         return []
     if abs(dy) <= max_dy_chunk:
         return [(dx, dy)]
-    dx1 = int(round(dx * 0.5))
-    dy1 = int(round(dy * 0.5))
+    dx1 = round(dx * 0.5)
+    dy1 = round(dy * 0.5)
     return [(dx1, dy1), (dx - dx1, dy - dy1)]
 
 
@@ -1791,10 +1797,10 @@ def _has_nearby_bullseye_beacon(
     branches without masking real dark fish swimming nearby.
     """
     h, w = vv.shape[:2]
-    x0 = max(0, int(round(cx)) - search_radius)
-    x1 = min(w, int(round(cx)) + search_radius + 1)
-    y0 = max(0, int(round(cy)) - search_radius)
-    y1 = min(h, int(round(cy)) + search_radius + 1)
+    x0 = max(0, round(cx) - search_radius)
+    x1 = min(w, round(cx) + search_radius + 1)
+    y0 = max(0, round(cy) - search_radius)
+    y1 = min(h, round(cy) + search_radius + 1)
     if x1 - x0 < 16 or y1 - y0 < 16:
         return False
     ph = hh[y0:y1, x0:x1]
@@ -1817,7 +1823,7 @@ def _has_nearby_bullseye_beacon(
         beacon_r = pr * 1.85
         if math.hypot((x0 + pcx) - cx, (y0 + pcy) - cy) > max(min_max_dist, beacon_r * dist_scale):
             continue
-        cx_i, cy_i = int(round(pcx)), int(round(pcy))
+        cx_i, cy_i = round(pcx), round(pcy)
         center_v = float(
             np.max(pv[max(0, cy_i - 2) : min(ph_h, cy_i + 3), max(0, cx_i - 2) : min(pw, cx_i + 3)])
         )
@@ -1945,7 +1951,7 @@ def detect_fish_shadows(
         # aiming ring on dark night water is never self-detected as a moving fish shadow.
         cv2.ellipse(
             hud,
-            (int(round(exclude_xy[0])), int(round(exclude_xy[1]))),
+            (round(exclude_xy[0]), round(exclude_xy[1])),
             (78, 54),
             0.0,
             0.0,
@@ -2127,7 +2133,7 @@ def detect_fish_shadows(
         body_v_med = float(np.median(body_v_vals))
         if body_v_med > ocean_v_med + 25.0:
             continue
-        shore_d = float(dist_from_shore[int(round(cy)), int(round(cx))])
+        shore_d = float(dist_from_shore[round(cy), round(cx)])
         if shore_d < 18.0 and med_dh < 4.2:
             continue
         pad_r = max(28, int(max(bw, bh) * 0.55) + 14)
@@ -2158,11 +2164,15 @@ def detect_fish_shadows(
         # whereas genuine submerged dark fish shadows remain darker than the open ocean itself.
         if has_glow_surf:
             near_glow, glow_dirs = _glow_surf_enclosure(cx, cy, int(x), int(y), int(bw), int(bh))
-            if near_glow >= 0.025 and glow_dirs >= 4:
-                if body_v_med >= ocean_v_med + 2.0 or (
-                    body_v_med >= ocean_v_med - 4.0 and float(np.median(ss[y + ys, x + xs])) < 216.0
-                ):
-                    continue
+            if (
+                near_glow >= 0.025
+                and glow_dirs >= 4
+                and (
+                    body_v_med >= ocean_v_med + 2.0
+                    or (body_v_med >= ocean_v_med - 4.0 and float(np.median(ss[y + ys, x + xs])) < 216.0)
+                )
+            ):
+                continue
         dist = float(np.hypot(cx - px0, cy - py0))
         candidates.append(
             FishShadow(
@@ -2275,7 +2285,7 @@ def detect_fish_shadows(
     # Exclude the player's own body and floating yellow overhead nameplate/title directly
     # above player_xy (default (640, 420); nameplate sits around y ~ 285..310) when wading
     # into shallow underwater seagrass surrounded by ocean_mask.
-    px_i, py_i = int(round(px0)), int(round(py0))
+    px_i, py_i = round(px0), round(py0)
     search_gold[
         max(0, py_i - 145) : min(h, py_i + 45),
         max(0, px_i - 48) : min(w, px_i + 48),
@@ -2322,7 +2332,7 @@ def detect_fish_shadows(
             cx = x + float(np.mean(xs))
             cy = y + float(np.mean(ys))
             # Player nameplates & shore-edge sparkles sit within ~35px of non-ocean shore/avatar.
-            if float(dist_from_shore[int(round(cy)), int(round(cx))]) < 38.0:
+            if float(dist_from_shore[round(cy), round(cx)]) < 38.0:
                 continue
             med_s = float(np.median(ss[y + ys, x + xs]))
             p90_s = float(np.percentile(ss[y + ys, x + xs], 90))
@@ -2860,8 +2870,8 @@ class CoastalVision:
                 continue
             th, tw = base.shape[:2]
             for scale in _BOBBER_SCALES:
-                sw = max(8, int(round(tw * scale)))
-                sh = max(8, int(round(th * scale * vertical_scale)))
+                sw = max(8, round(tw * scale))
+                sh = max(8, round(th * scale * vertical_scale))
                 if (sw, sh) == (tw, th):
                     scaled = base
                 else:
@@ -2869,8 +2879,8 @@ class CoastalVision:
                     scaled = cv2.resize(base, (sw, sh), interpolation=interp)
                 scaled_c = np.ascontiguousarray(scaled)
                 self._bobber_templates.append((name, scale, scaled_c))
-                hw = max(5, int(round(sw * 0.5)))
-                hh = max(5, int(round(sh * 0.5)))
+                hw = max(5, round(sw * 0.5))
+                hh = max(5, round(sh * 0.5))
                 half = cv2.resize(scaled_c, (hw, hh), interpolation=cv2.INTER_AREA)
                 self._bobber_templates_half.append((name, scale, np.ascontiguousarray(half)))
 
@@ -2930,14 +2940,14 @@ class CoastalVision:
         lx = cx - ox
         ly = cy - oy
         vertical_scale = self._template_vertical_scale
-        y_offset = int(round(8.0 * scale * vertical_scale))
+        y_offset = round(8.0 * scale * vertical_scale)
         ry_center_l = ly + y_offset
         v = hsv_roi[:, :, 2].astype(np.float32)
         s = hsv_roi[:, :, 1].astype(np.float32)
         ring_map = np.clip(v - 0.35 * s, 0.0, 255.0)
         best_ring: dict[str, float | int] | None = None
-        rx_lo = max(36, int(round(48.0 * scale)))
-        rx_hi = min(92, int(round(72.0 * scale)))
+        rx_lo = max(36, round(48.0 * scale))
+        rx_hi = min(92, round(72.0 * scale))
         dr_vec = np.array([-2.0, -1.0, 0.0, 1.0, 2.0], dtype=np.float32)[:, None]
         cos_row = _ELLIPSE_COS[None, :]
         sin_row = _ELLIPSE_SIN[None, :]
@@ -3007,7 +3017,7 @@ class CoastalVision:
         ret_ai = get_reticle_classifier()
         if ret_ai is None:
             return hit_ret
-        y_offset = int(round(8.0 * scale * vertical_scale))
+        y_offset = round(8.0 * scale * vertical_scale)
         rcx = hit_ret.cx if hit_ret is not None else cx
         rcy = hit_ret.cy if hit_ret is not None else (cy + y_offset)
         if hit_ret is None and score < 0.72:
@@ -3187,21 +3197,21 @@ class CoastalVision:
                 ring_hits = 0
                 mid_hits = 0
                 for c_th, s_th in zip(_RED_COS, _RED_SIN):
-                    px1 = int(round(rcx + rx_e * float(c_th)))
-                    py1 = int(round(rcy + ry_e * float(s_th)))
+                    px1 = round(rcx + rx_e * float(c_th))
+                    py1 = round(rcy + ry_e * float(s_th))
                     if (
                         0 <= px1 < w
                         and 0 <= py1 < h
                         and np.any(red_mask[max(0, py1 - 2) : py1 + 3, max(0, px1 - 2) : px1 + 3] > 0)
                     ):
                         ring_hits += 1
-                    px2 = int(round(rcx + rx_e * 0.52 * float(c_th)))
-                    py2 = int(round(rcy + ry_e * 0.52 * float(s_th)))
+                    px2 = round(rcx + rx_e * 0.52 * float(c_th))
+                    py2 = round(rcy + ry_e * 0.52 * float(s_th))
                     if 0 <= px2 < w and 0 <= py2 < h and red_mask[py2, px2] > 0:
                         mid_hits += 1
-                cx_i = int(round(rcx))
-                cy_i = int(round(rcy))
-                cy_pad = max(6, int(round(10 * vertical_scale)))
+                cx_i = round(rcx)
+                cy_i = round(rcy)
+                cy_pad = max(6, round(10 * vertical_scale))
                 center_px = int(
                     cv2.countNonZero(
                         red_mask[
@@ -3210,24 +3220,23 @@ class CoastalVision:
                         ]
                     )
                 )
-                if ret_ai is not None:
-                    if ring_hits >= 11 and mid_hits <= 9 and center_px >= 6 * vertical_scale:
-                        cls = ret_ai.classify(bgr, cx_i, cy_i, vertical_scale=vertical_scale)
-                        if cls is not None:
-                            if cls.label == "red" and cls.confidence >= 0.70:
-                                return (
-                                    CastReticle(
-                                        state="red",
-                                        cx=cx_i,
-                                        cy=cy_i,
-                                        score=cls.confidence,
-                                        coverage=ring_hits / 36.0,
-                                        transitions=mid_hits,
-                                        inner_bright=px,
-                                    ),
-                                    had_oversized,
-                                )
-                            continue
+                if (ret_ai is not None) and (ring_hits >= 11 and mid_hits <= 9 and center_px >= 6 * vertical_scale):
+                    cls = ret_ai.classify(bgr, cx_i, cy_i, vertical_scale=vertical_scale)
+                    if cls is not None:
+                        if cls.label == "red" and cls.confidence >= 0.70:
+                            return (
+                                CastReticle(
+                                    state="red",
+                                    cx=cx_i,
+                                    cy=cy_i,
+                                    score=cls.confidence,
+                                    coverage=ring_hits / 36.0,
+                                    transitions=mid_hits,
+                                    inner_bright=px,
+                                ),
+                                had_oversized,
+                            )
+                        continue
                 if (not require_ai) and ring_hits >= 16 and mid_hits <= 6 and center_px >= 12 * vertical_scale:
                     return (
                         CastReticle(
@@ -3470,8 +3479,8 @@ def aim_and_cast_reticle(
             if prev_ret is not None and prev_ret.state in ("hit", "miss"):
                 if prev_move is not None:
                     hint_xy = (
-                        int(round(prev_ret.cx + prev_move[0] / max(gain_x, 1.0))),
-                        int(round(prev_ret.cy + prev_move[1] / max(gain_y, 1.0))),
+                        round(prev_ret.cx + prev_move[0] / max(gain_x, 1.0)),
+                        round(prev_ret.cy + prev_move[1] / max(gain_y, 1.0)),
                     )
                 else:
                     hint_xy = (prev_ret.cx, prev_ret.cy)
@@ -3487,9 +3496,10 @@ def aim_and_cast_reticle(
                 missing_ret_streak += 1
                 # Only run OCR for zero-stamina toast when reticle failed to appear
                 # (keeps the active aiming loop running at ~10-12 FPS instead of ~1.8 FPS).
-                if missing_ret_streak == 2:
-                    if runtime.find_text(NO_STAMINA_KEYWORDS, roi=CENTER_TOAST_ROI, frame=frame) is not None:
-                        return AimResult("stamina", frame, None)
+                if (missing_ret_streak == 2) and (
+                    runtime.find_text(NO_STAMINA_KEYWORDS, roi=CENTER_TOAST_ROI, frame=frame) is not None
+                ):
+                    return AimResult("stamina", frame, None)
                 max_missing = 6 if strict else 3
                 if missing_ret_streak >= max_missing:
                     cancel_reason = "no_reticle"
@@ -3584,8 +3594,8 @@ def aim_and_cast_reticle(
                             post = runtime.capture()
                             last_frame = post
                             post_hint = (
-                                int(round(ret.cx + cdx / max(gain_x, 1.0))),
-                                int(round(ret.cy + cdy / max(gain_y, 1.0))),
+                                round(ret.cx + cdx / max(gain_x, 1.0)),
+                                round(ret.cy + cdy / max(gain_y, 1.0)),
                             )
                             post_ret = _detect_reticle(post, post_hint)
                             if post_ret is not None and post_ret.state == "hit":
@@ -3651,8 +3661,8 @@ def aim_and_cast_reticle(
                         post = runtime.capture()
                         last_frame = post
                         post_hint = (
-                            int(round(ret.cx + ndx / max(gain_x, 1.0))),
-                            int(round(ret.cy + ndy / max(gain_y, 1.0))),
+                            round(ret.cx + ndx / max(gain_x, 1.0)),
+                            round(ret.cy + ndy / max(gain_y, 1.0)),
                         )
                         post_ret = _detect_reticle(post, post_hint)
                         if post_ret is not None and post_ret.state == "hit":

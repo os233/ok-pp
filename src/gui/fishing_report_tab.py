@@ -11,9 +11,9 @@
 from __future__ import annotations
 
 import calendar
+import json
 from collections import Counter
 from datetime import datetime
-import json
 from pathlib import Path
 from typing import Any
 
@@ -44,7 +44,6 @@ from src.gui.theme_palette import (
     MODE_LABELS,
     PETIT_GOLD,
     PETIT_PURPLE,
-    PETIT_RADIANT,
     brand_amber,
     brand_green,
     card_frame_qss,
@@ -57,7 +56,7 @@ _RARITY_ORDER = {"gold": 3, "purple": 2, "normal": 1, None: 0}
 
 
 def _fmt_duration(seconds: float) -> str:
-    sec = max(0, int(round(seconds)))
+    sec = max(0, round(seconds))
     if sec < 60:
         return f"{sec}秒"
     m, s = divmod(sec, 60)

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtGui import QColor
 from ok.ui.qt.kit.theme import rgba, theme
+from PySide6.QtGui import QColor
 
 # 星布谷地森绿 / 琥珀金品牌主色（对齐 MaaPetit petit.json 风格）
 PETIT_GREEN = QColor("#2E8558")

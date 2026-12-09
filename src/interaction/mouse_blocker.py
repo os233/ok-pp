@@ -10,12 +10,11 @@
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 import threading
 import time
+from ctypes import wintypes
 
 import win32con
-
 from ok.util.logger import Logger
 
 logger = Logger.get_logger(__name__)
@@ -235,6 +234,8 @@ class MouseInputBlocker:
                 if self._should_block(wparam, data):
                     return 1
             except Exception as err:
+                # 原生回调不能跨 ABI 抛错，保存异常并通知拥有者停止本次借光标操作。
+                logger.exception("物理鼠标保护回调失败")
                 self._error = err
                 self._stop_event.set()
         return self._user32.CallNextHookEx(None, code, wparam, lparam)
@@ -258,6 +259,7 @@ class MouseInputBlocker:
                 if ret <= 0:
                     break
         except Exception as err:
+            logger.exception("物理鼠标保护线程失败")
             self._error = err
         finally:
             self._stop_event.set()

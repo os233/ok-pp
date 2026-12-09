@@ -9,14 +9,13 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import tempfile
 import threading
+from pathlib import Path
 from typing import Any
 
 import cv2
 import numpy as np
-
 from ok.util.logger import Logger
 
 logger = Logger.get_logger(__name__)
@@ -50,7 +49,7 @@ def _get_openvino_core() -> Any:
 
                 _OV_CORE = Core()
                 return _OV_CORE
-            except Exception as exc:
+            except (ImportError, OSError, RuntimeError) as exc:
                 logger.warning(f"OpenVINO 初始化失败，将回退至 OpenCV DNN: {exc}")
                 _OV_CORE = None
                 return None
@@ -59,7 +58,7 @@ def _get_openvino_core() -> Any:
                     os.environ.pop("LOCALAPPDATA", None)
                 else:
                     os.environ["LOCALAPPDATA"] = prev_local
-        except Exception as exc:
+        except (ImportError, OSError, RuntimeError) as exc:
             logger.warning(f"OpenVINO 不可用，将回退至 OpenCV DNN: {exc}")
             _OV_CORE = None
             return None
@@ -101,7 +100,7 @@ class OnnxRunner:
                     self._ov_output = compiled.output(0)
                     self._backend = "openvino"
                     return
-                except Exception as exc:
+                except RuntimeError as exc:
                     logger.warning(f"OpenVINO 加载 {self.model_path.name} 失败，尝试回退 OpenCV DNN: {exc}")
 
         if hasattr(cv2, "dnn") and hasattr(cv2.dnn, "readNetFromONNX"):
@@ -111,7 +110,7 @@ class OnnxRunner:
                 net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
                 self._cv_net = net
                 self._backend = "opencv_dnn"
-            except Exception as exc:
+            except cv2.error as exc:
                 logger.warning(f"OpenCV DNN 加载 {self.model_path.name} 失败: {exc}")
 
     @property

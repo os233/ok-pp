@@ -7,9 +7,9 @@
 
 from __future__ import annotations
 
+import time as _wall_time
 from contextlib import contextmanager
 from contextvars import ContextVar
-import time as _wall_time
 from typing import Any
 
 _ACTIVE_TASK: ContextVar[Any] = ContextVar("ok_pp_active_task", default=None)

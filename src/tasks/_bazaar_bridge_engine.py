@@ -25,14 +25,16 @@ Fishing & Safety:
 """
 from __future__ import annotations
 
-from collections import Counter
 import math
+from collections import Counter
 
 import numpy as np
 
 from src.core.fishing_stats import FishingSessionTracker
 from src.navigation.beacon_nav import _is_sprinting
-from src.runtime.pp_runtime import KeyBinding as Binding, PPInputAdapter as ForegroundInput, PPRuntime as Runtime
+from src.runtime.pp_runtime import KeyBinding as Binding
+from src.runtime.pp_runtime import PPInputAdapter as ForegroundInput
+from src.runtime.pp_runtime import PPRuntime as Runtime
 from src.runtime.task_clock import task_time
 from src.vision.bazaar_fishing_vision import (
     BAZAAR_RED_LINE_ROI,
@@ -52,39 +54,36 @@ from src.vision.bazaar_fishing_vision import (
     wrap_angle_deg,
 )
 from src.vision.coastal_vision import (
+    RECAST_SEARCH_RADIUS_PX,
     CoastalVision,
     FishShadow,
     aim_and_cast_reticle,
     detect_runtime_reticle,
-    RECAST_SEARCH_RADIUS_PX,
     reacquire_nearby_fish,
 )
 from src.vision.dialogue_pickup_vision import DialogueDetector
 from src.vision.fishing_vision import (
     BAG_FULL_KEYWORDS,
-    BiteHit,
-    CATCH_TOAST_ROI,
     CENTER_TOAST_ROI,
-    DIALOGUE_TEXT_ROI,
-    FishingVision,
     MAX_EAT_ATTEMPTS,
     NO_STAMINA_KEYWORDS,
     REJECT_CAST_KEYWORDS,
+    BiteHit,
+    FishingVision,
     dismiss_fishing_blocking_popup,
     ensure_fishing_rod_equipped,
-    extract_catch_name,
     format_harvest_summary,
     inspect_catch_toast_rarity,
     is_idle_hud,
     make_idle_hud_ready_fn,
     make_pre_eat_ready_fn,
     recognize_catch_info,
-    recognize_catch_name,
     retract_cast_and_wait,
     retract_if_line_still_active,
     run_reel_loop,
 )
 from src.vision.food_vision import FoodVision, dismiss_overeat_confirm, perform_safe_eat
+
 
 class _NullSampleCollector:
     """本地空样本收集器（ok-pp 严禁向任何第三方服务上传截图或遥测数据）。"""
@@ -787,8 +786,7 @@ class BazaarBridgeFishingEngine:
                         if live_fish
                         else 999.0
                     )
-                    if nearest_d < min_fish_bobber_dist:
-                        min_fish_bobber_dist = nearest_d
+                    min_fish_bobber_dist = min(min_fish_bobber_dist, nearest_d)
 
                     if min_fish_bobber_dist > 110.0 and nearest_d > 130.0:
                         never_close_streak += 1
@@ -1051,6 +1049,17 @@ class BazaarBridgeFishingEngine:
         skip_zones: list[tuple[float, float, float]] = []
         consecutive_misses = 0
 
+        def detect_canal_fish(image):
+            return detect_bazaar_canal_fish(image, active_side=side)
+
+        def retry_candidates(image):
+            now = task_time.monotonic()
+            return (fish for fish in detect_canal_fish(image)
+                    if bazaar_cast_ellipse_ratio(fish.cx, fish.cy) <= 1.14
+                    and fish.dist_to_player <= 540.0
+                    and not any(exp > now and math.hypot(fish.cx - sx, fish.cy - sy) <= 75.0
+                                for sx, sy, exp in skip_zones))
+
         while not runtime.stopped:
             if max_catches > 0 and (catches + catches_added) >= max_catches:
                 return ("stop", catches_added, casts_added, eats_added)
@@ -1181,17 +1190,6 @@ class BazaarBridgeFishingEngine:
                 f"{spot_label}锁定{gold_tag}运河鱼影（{int(target.cx)},{int(target.cy)}，面积 {target.area_px}），精准抛竿瞄准中……",
                 detail=True,
             )
-            def detect_canal_fish(image):
-                return detect_bazaar_canal_fish(image, active_side=side)
-
-            def retry_candidates(image):
-                now = task_time.monotonic()
-                return (fish for fish in detect_canal_fish(image)
-                        if bazaar_cast_ellipse_ratio(fish.cx, fish.cy) <= 1.14
-                        and fish.dist_to_player <= 540.0
-                        and not any(exp > now and math.hypot(fish.cx - sx, fish.cy - sy) <= 75.0
-                                    for sx, sy, exp in skip_zones))
-
             bazaar_extra_meta = {"spot": spot_label, "side": side}
             exhausted_recoveries = 0
             recast_used = False

@@ -11,10 +11,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
-from pathlib import Path
 import threading
+from dataclasses import dataclass
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -126,8 +126,8 @@ class FishDetectorAI:
     def _letterbox(self, bgr: np.ndarray) -> tuple[np.ndarray, float, int, int]:
         h, w = bgr.shape[:2]
         scale = min(self.input_w / max(1, w), self.input_h / max(1, h))
-        nw = max(1, int(round(w * scale)))
-        nh = max(1, int(round(h * scale)))
+        nw = max(1, round(w * scale))
+        nh = max(1, round(h * scale))
         resized = cv2.resize(bgr, (nw, nh), interpolation=cv2.INTER_LINEAR)
         pad_x = (self.input_w - nw) // 2
         pad_y = (self.input_h - nh) // 2
@@ -221,7 +221,7 @@ class FishDetectorAI:
             if (not is_gold) and conf < conf_fish:
                 continue
 
-            bx, by, bw, bh = [int(round(v)) for v in nms_boxes[idx]]
+            bx, by, bw, bh = [round(v) for v in nms_boxes[idx]]
             bw = max(1, bw)
             bh = max(1, bh)
             fcx = bx + bw * 0.5
@@ -229,8 +229,8 @@ class FishDetectorAI:
             if fcy < min_y or fcy > max_y:
                 continue
 
-            ix = min(w - 1, max(0, int(round(fcx))))
-            iy = min(h - 1, max(0, int(round(fcy))))
+            ix = min(w - 1, max(0, round(fcx)))
+            iy = min(h - 1, max(0, round(fcy)))
 
             if hud_mask is not None and hud_mask[iy, ix] > 0:
                 continue
@@ -247,9 +247,8 @@ class FishDetectorAI:
             if water_dist is not None and max_water_dist_px is not None:
                 if float(water_dist[iy, ix]) > float(max_water_dist_px):
                     continue
-            elif water_mask is not None and max_water_dist_px is None:
-                if water_mask[iy, ix] == 0:
-                    continue
+            elif water_mask is not None and max_water_dist_px is None and water_mask[iy, ix] == 0:
+                continue
 
             dist = math.hypot(fcx - px, fcy - py)
             results.append(
@@ -257,7 +256,7 @@ class FishDetectorAI:
                     cx=round(fcx, 1),
                     cy=round(fcy, 1),
                     box=(bx, by, bw, bh),
-                    area_px=max(1, int(round(bw * bh * 0.55))),
+                    area_px=max(1, round(bw * bh * 0.55)),
                     confidence=round(conf, 4),
                     is_gold=is_gold,
                     dist_to_player=dist,
@@ -376,7 +375,7 @@ def analyze_pier_obstacle(
     pier_top_y = float(np.percentile(all_ys, 2))
     pier_bottom_y = float(np.percentile(all_ys, 98))
 
-    ys, xs = np.nonzero(ahead_roi)
+    _ys, xs = np.nonzero(ahead_roi)
     pier_cx = (float(x0) + float(np.mean(xs))) if xs.size > 0 else float(np.mean(all_xs))
 
     blocking_center = center_px >= 6000 or near_feet_px >= 2500
@@ -438,7 +437,7 @@ class ReticleClassifierAI:
             return None
         v_scale = max(0.5, min(1.5, float(vertical_scale)))
         crop_w = _RETICLE_CROP_W
-        crop_h = max(32, int(round(_RETICLE_CROP_H * v_scale)))
+        crop_h = max(32, round(_RETICLE_CROP_H * v_scale))
         hw = crop_w // 2
         hh = crop_h // 2
         x0, y0 = int(cx) - hw, int(cy) - hh

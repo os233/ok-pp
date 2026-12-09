@@ -23,6 +23,8 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+import pywintypes
+from comtypes import COMError
 from ok import Logger
 
 from src.core.startup_guard import StartupAppsLogonGuard, restore_pending_startup_guard
@@ -47,17 +49,11 @@ class _FaultTolerantStartupGuard(StartupAppsLogonGuard):
     def __init__(self, *args: Any, **kwargs: Any):
         try:
             super().__init__(*args, **kwargs)
-        except Exception as exc:
+        except Exception:
             timer = getattr(self, "_timer", None)
             if timer is not None:
-                try:
-                    timer.cancel()
-                except Exception:
-                    pass
-            try:
-                atexit.unregister(self.restore)
-            except Exception:
-                pass
+                timer.cancel()
+            atexit.unregister(self.restore)
             # 若初始化在写入部分注册表/计划任务后才失败，尽力清理半途备份
             try:
                 restore_kwargs: dict[str, Any] = {}
@@ -71,12 +67,12 @@ class _FaultTolerantStartupGuard(StartupAppsLogonGuard):
                     restore_kwargs["task_store"] = self._task_store
                 if restore_kwargs:
                     restore_pending_startup_guard(**restore_kwargs)
-            except Exception:
-                pass
+            except (OSError, pywintypes.com_error):
+                logger.exception("清理未完成的自启守护备份失败，保留备份供下次恢复")
             self._lock = getattr(self, "_lock", None) or threading.Lock()
             self._restored = True
             self._timer = None
-            logger.warning(f"子会话自启守护初始化异常，已降级跳过（不影响子会话启动）: {exc}")
+            logger.exception("子会话自启守护初始化异常，已降级跳过（不影响子会话启动）")
 
 
 def _enable_rdp_hardware_gpu_policy() -> None:
@@ -128,11 +124,6 @@ def _patch_child_session_window_nonblocking() -> bool:
             logger.debug(f"child session window_info failed: {exc}")
             data = {}
             failed = True
-        except Exception as exc:
-            logger.debug(f"child session window_info unexpected error: {exc}")
-            data = {}
-            failed = True
-
         now = time.monotonic()
         with self._lock:
             _ensure_compat_state_locked(self)
@@ -183,7 +174,7 @@ def _patch_child_session_window_nonblocking() -> bool:
                     name="ChildSessionInfoProbe",
                     daemon=True,
                 ).start()
-            except Exception as exc:
+            except RuntimeError as exc:
                 with self._lock:
                     self._ok_pp_bg_refreshing = False
                 logger.debug(f"启动子会话异步探针线程失败: {exc}")
@@ -248,7 +239,7 @@ def _patch_child_session_host_and_tab(*, include_gui: bool) -> bool:
         _startup_guard_restored = True
         try:
             restore_pending_startup_guard()
-        except Exception as exc:
+        except (OSError, pywintypes.com_error) as exc:
             logger.warning(f"启动恢复子会话自启守护残留备份失败: {exc}")
 
     from ok.ui.qt.child_session import child_session_tab as tab_mod
@@ -311,8 +302,8 @@ def _patch_child_session_host_and_tab(*, include_gui: bool) -> bool:
             if callable(set_filter):
                 try:
                     set_filter(False)
-                except Exception:
-                    pass
+                except RuntimeError as exc:
+                    logger.debug(f"移除已销毁的 RDP 控件事件过滤器失败: {exc}")
             # 销毁原生控件前必须先断开 COM 事件订阅，防止旧控件同步发出 OnDisconnected 干扰新会话启动
             event_conn = getattr(view, "_event_connection", None)
             view._event_connection = None
@@ -321,15 +312,12 @@ def _patch_child_session_host_and_tab(*, include_gui: bool) -> bool:
                 if callable(disconnect_fn):
                     try:
                         disconnect_fn()
-                    except Exception:
-                        pass
+                    except COMError as exc:
+                        logger.debug(f"断开 RDP COM 事件订阅失败: {exc}")
             events = getattr(view, "_events", None)
             view._events = None
             if events is not None and hasattr(events, "view"):
-                try:
-                    events.view = None
-                except Exception:
-                    pass
+                events.view = None
             view._session_active = False
             view.is_connected = False
             view._rdp = None
@@ -343,8 +331,8 @@ def _patch_child_session_host_and_tab(*, include_gui: bool) -> bool:
             if hwnd:
                 try:
                     rdp_mod._user32().DestroyWindow(rdp_mod.wintypes.HWND(hwnd))
-                except Exception:
-                    pass
+                except OSError as exc:
+                    logger.debug(f"销毁 RDP 原生窗口失败: {exc}")
 
         def _patched_connect_session(
             self: Any,
@@ -361,7 +349,7 @@ def _patch_child_session_host_and_tab(*, include_gui: bool) -> bool:
                         logger.info("检测到 RDP 控件残留握手态，自动重建控件")
                         _destroy_rdp_control(self)
                         rebuilt = True
-                except Exception:
+                except (COMError, RuntimeError):
                     _destroy_rdp_control(self)
                     rebuilt = True
             try:
@@ -382,10 +370,9 @@ def _patch_child_session_host_and_tab(*, include_gui: bool) -> bool:
 
 def _patch_main_window_geometry() -> bool:
     """修复 MainWindow 最大化状态丢失、还原塌缩至最小尺寸及跨线程写配置。"""
+    from ok.ui.qt import MainWindow as mw_mod
     from PySide6.QtCore import QPoint, QSize, Qt, QTimer
     from PySide6.QtGui import QGuiApplication
-
-    from ok.ui.qt import MainWindow as mw_mod
 
     cls = mw_mod.MainWindow
     if _is_patched(cls):
@@ -471,7 +458,7 @@ def _patch_main_window_geometry() -> bool:
                     win32gui.ShowWindow(hwnd, show_cmd)
                 win32gui.BringWindowToTop(hwnd)
                 win32gui.SetForegroundWindow(hwnd)
-            except Exception as exc:
+            except (OSError, pywintypes.error) as exc:
                 logger.debug(f"bring_to_front native activation failed: {exc}")
 
     def _patched_on_tray_icon_activated(self: Any, reason: Any) -> None:
@@ -528,12 +515,11 @@ def _patch_main_window_geometry() -> bool:
 
 def _patch_connection_popover_layout() -> bool:
     """修复切换截图方式后 ConnectionPopover 选项卡片被压扁，并支持矮窗口平滑滚动。"""
-    from PySide6.QtCore import QSize, Qt, QTimer
-    from PySide6.QtWidgets import QFrame, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
-
     from ok.ui.qt.kit import options as opt_mod
     from ok.ui.qt.kit import popover as pop_mod
     from ok.ui.qt.shell import connection as conn_mod
+    from PySide6.QtCore import QSize, Qt, QTimer
+    from PySide6.QtWidgets import QFrame, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
     changed = False
 

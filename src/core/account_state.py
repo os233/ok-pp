@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import threading
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -25,7 +25,7 @@ def read_json_safe(path: Path, default: Any = None) -> Any:
         return default() if callable(default) else default
     try:
         return json.loads(path.read_text(encoding="utf-8-sig"))
-    except Exception:
+    except (OSError, UnicodeError, json.JSONDecodeError):
         return default() if callable(default) else default
 
 

@@ -410,9 +410,7 @@ class ResidentAssistTask(BasePPTask, TriggerTask):
                 return False
             if fv.rod_action_ready and fv.is_fishing_rod_active(frame):
                 return False
-        if is_map_overlay_frame(frame) or detect_incoming_call_popup(frame) is not None:
-            return False
-        return True
+        return not (is_map_overlay_frame(frame) or detect_incoming_call_popup(frame) is not None)
 
     def _ready_by_cooldown(self, key: str, now: float) -> bool:
         return now >= self._next_allowed.get(key, 0.0)
@@ -751,11 +749,15 @@ class ResidentAssistTask(BasePPTask, TriggerTask):
                             acted_any = True
 
             # 6. 自动跳跃
-            if "自动跳跃" in enabled_set and foreground and not in_dialogue_short and self._ready_by_cooldown("jump", now):
-                if has_jump_prompt(frame) and runtime.press_key("jump", post_delay=0.04):
-                    self._counts["jump"] += 1
-                    self._mark_cooldown("jump", task_time.monotonic(), self.AUTO_JUMP_COOLDOWN)
-                    acted_any = True
+            if (
+                "自动跳跃" in enabled_set
+                and foreground
+                and not in_dialogue_short
+                and self._ready_by_cooldown("jump", now)
+            ) and (has_jump_prompt(frame) and runtime.press_key("jump", post_delay=0.04)):
+                self._counts["jump"] += 1
+                self._mark_cooldown("jump", task_time.monotonic(), self.AUTO_JUMP_COOLDOWN)
+                acted_any = True
 
             # 7 & 8. 自动赶海与自动捕虫（共享单次半分辨率黄色候选扫描）
             need_yellow = (
@@ -772,21 +774,23 @@ class ResidentAssistTask(BasePPTask, TriggerTask):
             if yellow_cands and "自动赶海" in enabled_set and self._ready_by_cooldown("catch", now):
                 if self._tongs_vision is None:
                     self._tongs_vision = TongsVision()
-                if self._tongs_vision.ready and self._tongs_vision.detect(frame, candidates=yellow_cands) is not None:
-                    if adapter.click_mouse("left", seconds=0.05):
-                        self._counts["catch"] += 1
-                        self._mark_cooldown("catch", task_time.monotonic(), self.AUTO_CATCH_COOLDOWN)
-                        catch_acted = True
-                        acted_any = True
+                if (
+                    self._tongs_vision.ready and self._tongs_vision.detect(frame, candidates=yellow_cands) is not None
+                ) and (adapter.click_mouse("left", seconds=0.05)):
+                    self._counts["catch"] += 1
+                    self._mark_cooldown("catch", task_time.monotonic(), self.AUTO_CATCH_COOLDOWN)
+                    catch_acted = True
+                    acted_any = True
 
             if yellow_cands and not catch_acted and "自动捕虫" in enabled_set and self._ready_by_cooldown("bug", now):
                 if self._bug_vision is None:
                     self._bug_vision = BugNetVision()
-                if self._bug_vision.ready and self._bug_vision.detect(frame, candidates=yellow_cands) is not None:
-                    if adapter.click_mouse("left", seconds=0.05):
-                        self._counts["bug"] += 1
-                        self._mark_cooldown("bug", task_time.monotonic(), self.AUTO_BUG_COOLDOWN)
-                        acted_any = True
+                if (
+                    self._bug_vision.ready and self._bug_vision.detect(frame, candidates=yellow_cands) is not None
+                ) and (adapter.click_mouse("left", seconds=0.05)):
+                    self._counts["bug"] += 1
+                    self._mark_cooldown("bug", task_time.monotonic(), self.AUTO_BUG_COOLDOWN)
+                    acted_any = True
 
             # 9. 辅助做菜（严格受烹饪主界面门控）
             if "辅助做菜" in enabled_set and self._ready_by_cooldown("cook", now):

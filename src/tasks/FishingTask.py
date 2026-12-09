@@ -51,6 +51,8 @@ from src.vision.fishing_vision import (
     retract_cast_and_wait,
     retract_if_line_still_active,
     run_reel_loop,
+)
+from src.vision.fishing_vision import (
     set_left_hold as _set_left_hold,
 )
 from src.vision.food_vision import FoodVision, dismiss_overeat_confirm, perform_safe_eat
@@ -78,8 +80,6 @@ SPOT_QUALITY_OPTIONS: dict[str, str] = {
 
 class FishingTask(BasePPTask):
     """定点自动钓鱼任务（支持 ChildSession 与普通桌面后台）。"""
-
-    requires_foreground_input = True
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)

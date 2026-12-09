@@ -2,20 +2,20 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 import ctypes
-from ctypes import wintypes
 import os
 import time
-from typing import Callable
+from collections.abc import Callable
+from contextlib import contextmanager
+from ctypes import wintypes
 
 import numpy as np
 import psutil
+import pywintypes
 import win32api
 import win32con
 import win32gui
 import win32ui
-
 from ok.util.logger import Logger
 
 logger = Logger.get_logger(__name__)
@@ -208,7 +208,7 @@ def per_monitor_dpi():
     if hasattr(_user32, "SetThreadDpiAwarenessContext"):
         try:
             prev = _user32.SetThreadDpiAwarenessContext(_DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
-        except Exception:
+        except OSError:
             prev = None
     try:
         yield
@@ -216,8 +216,8 @@ def per_monitor_dpi():
         if prev:
             try:
                 _user32.SetThreadDpiAwarenessContext(prev)
-            except Exception:
-                pass
+            except OSError as exc:
+                logger.debug(f"恢复线程 DPI 上下文失败: {exc}")
 
 
 def is_valid_window(hwnd: int) -> bool:
@@ -560,8 +560,8 @@ def unclip_cursor_if_background(hwnd: int, restore_pos: tuple[int, int] | None =
                 if restore_pos is not None:
                     _user32.SetCursorPos(int(restore_pos[0]), int(restore_pos[1]))
                 return True
-    except Exception:
-        pass
+    except (OSError, pywintypes.error) as exc:
+        logger.debug(f"释放后台窗口光标裁剪失败: {exc}")
     return False
 
 
@@ -700,7 +700,8 @@ def find_game_hwnd(
             area = max(0, rc.right - rc.left) * max(0, rc.bottom - rc.top)
             candidates.append((hwnd == preferred_hwnd, hwnd == fg, area, int(hwnd)))
         except Exception:
-            pass
+            # ctypes 枚举回调不能跨 ABI 抛出异常，保留堆栈后继续枚举其余窗口。
+            logger.exception("枚举游戏窗口失败")
         return True
 
     _user32.EnumWindows(enum_proc_t(_collect), 0)
@@ -734,7 +735,7 @@ def find_render_child_hwnd(
             area = max(0, rc.right - rc.left) * max(0, rc.bottom - rc.top)
             candidates.append((area, int(hwnd)))
         except Exception:
-            pass
+            logger.exception("枚举渲染子窗口失败")
         return True
 
     _user32.EnumChildWindows(int(top_hwnd), enum_proc_t(_collect), 0)
@@ -831,27 +832,27 @@ def capture_window_client_bgr(hwnd: int) -> np.ndarray | None:
             raw = bitmap.GetBitmapBits(True)
             img = np.frombuffer(raw, dtype=np.uint8).reshape((height, width, 4))
             return np.ascontiguousarray(img[:, :, :3])
-        except Exception as exc:
+        except (OSError, pywintypes.error, win32ui.error, ValueError) as exc:
             logger.debug(f"capture_window_client_bgr 失败: hwnd={hwnd}, err={exc}")
             return None
         finally:
             if bitmap is not None:
                 try:
                     win32gui.DeleteObject(bitmap.GetHandle())
-                except Exception:
-                    pass
+                except pywintypes.error as exc:
+                    logger.debug(f"释放截图位图失败: {exc}")
             if save_dc is not None:
                 try:
                     save_dc.DeleteDC()
-                except Exception:
-                    pass
+                except win32ui.error as exc:
+                    logger.debug(f"释放截图兼容 DC 失败: {exc}")
             if mfc_dc is not None:
                 try:
                     mfc_dc.DeleteDC()
-                except Exception:
-                    pass
+                except win32ui.error as exc:
+                    logger.debug(f"释放截图窗口 DC 失败: {exc}")
             if hwnd_dc:
                 try:
                     win32gui.ReleaseDC(int(hwnd), hwnd_dc)
-                except Exception:
-                    pass
+                except pywintypes.error as exc:
+                    logger.debug(f"归还截图窗口 DC 失败: {exc}")

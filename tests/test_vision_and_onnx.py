@@ -32,7 +32,7 @@ def _draw_synthetic_slot(frame: np.ndarray, cy: int, bg_bgr: np.ndarray) -> None
     # 白色细边框（半径 32~35）
     cv2.circle(frame, (cx, cy), 34, (245, 245, 245), 3)
     # 内底色环（半径 <= 31）
-    color = tuple(int(round(v)) for v in bg_bgr.tolist())
+    color = tuple(round(v) for v in bg_bgr.tolist())
     cv2.circle(frame, (cx, cy), 30, color, -1)
 
 

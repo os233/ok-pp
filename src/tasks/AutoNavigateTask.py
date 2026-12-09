@@ -21,8 +21,6 @@ NAV_MODE_CUSTOM = "寻路找指定友邻"
 class AutoNavigateTask(BasePPTask):
     """3D 青色信标视觉伺服寻路任务（支持 ChildSession 与桌面后台）。"""
 
-    requires_foreground_input = True
-
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.name = "自动寻路"
