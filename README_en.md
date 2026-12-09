@@ -154,14 +154,14 @@ ok-pp/
 ## Disclaimer
 
 > [!CAUTION]
-> Free and open source, for learning only, no commercial use. The script talks to the game only through the screen and input devices, but any third-party automation can get an account banned. Use at your own risk.
+> Free and open source, for learning only. The script talks to the game only through the screen and input devices, but any third-party automation can get an account banned. Use at your own risk.
 
 > [!WARNING]
 > *Petit Planet* and 星布谷地 are trademarks of HoYoverse. This is a personal project with no affiliation to HoYoverse.
 
 ## License
 
-Not chosen yet; it will be added before the first usable release. Until then, all rights reserved. Third-party dependencies keep their own licenses.
+This project's source code is licensed under **[AGPL-3.0-only](LICENSE)**. Third-party dependencies and assets remain subject to their own licenses.
 
 ---
 

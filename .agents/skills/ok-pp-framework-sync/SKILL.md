@@ -15,7 +15,7 @@ description: 持续跟进与升级 ok-script 框架版本时使用。用于检�
 .\.venv\Scripts\python.exe -c "from ok.core.skills import list_skills; print([s['id'] for s in list_skills()])"
 ```
 
-若本地存在上游参考源码仓（如 `D:\fork\ok-script`），通过 `git log` 重点审查以下模块的提交记录：
+若本地存在上游参考源码仓（如 `<本地 ok-script 参考仓目录>`），通过 `git log` 重点审查以下模块的提交记录：
 
 - `ok/child_session/` 与 `ok/device/DeviceManager.py`（ChildSession 宿主模式、子会话内防嵌套 `in_child_session` 逻辑、`ChildSessionInteraction` / `ChildSessionWindow` 签名）
 - `ok/device/interaction_methods/`（`PostMessageInteraction`、`PynputInteraction`、`keys.py` 是否有基类签名或字段变更）
