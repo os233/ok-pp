@@ -441,12 +441,13 @@ def _water_side_bias(frame: np.ndarray) -> int:
 
 
 def _scene_motion(prev: np.ndarray | None, curr: np.ndarray) -> float:
-    """用侧方场景角点的共识位移判断进度，避免水面动画掩盖码头前卡阻。"""
+    """用侧方场景角点判断进度，排除水面动画及固定 HUD 对运动共识的干扰。"""
     if prev is None or prev.shape != curr.shape:
         return 99.0
     strips = (
         (prev[240:620, 60:450], curr[240:620, 60:450]),
-        (prev[240:620, 830:1220], curr[240:620, 830:1220]),
+        # 右下餐食、工具环属于固定 HUD，在低纹理沙滩上会主导 RANSAC 的静止共识。
+        (prev[240:500, 830:1220], curr[240:500, 830:1220]),
     )
     scores: list[float] = []
     for p_crop, c_crop in strips:
