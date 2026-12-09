@@ -11,8 +11,8 @@ from ok import ConfigOption
 from src.core.game_locator import DEFAULT_GOOGLE_PLAY_URI, calculate_pc_exe_path
 from src.interaction import PPInteraction
 
-# 版本号由发布打包流程改写，本地开发保持 dev
-version = "dev"
+# 与 Git tag、pyproject.toml 的 version 保持一致，供界面与问题反馈识别发布版本
+version = "0.1.0"
 
 GAME_EXE = "PetitPlanet.exe"
 GAME_HWND_CLASS = "UnityWndClass"

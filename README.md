@@ -15,6 +15,7 @@
 [![区服-仅国际服](https://img.shields.io/badge/区服-仅国际服-A8D5BA?style=flat-square&labelColor=5B8BA8)](#项目简介)
 [![框架-ok--script](https://img.shields.io/badge/框架-ok--script-E8A0A8?style=flat-square&labelColor=5B8BA8)](https://github.com/ok-oldking/ok-script)
 [![协议-AGPL--3.0](https://img.shields.io/badge/协议-AGPL--3.0-D9E8F5?style=flat-square&labelColor=5B8BA8)](#许可证)
+[![版本](https://img.shields.io/github/v/release/os233/ok-pp?include_prereleases&style=flat-square&label=版本&labelColor=5B8BA8&color=F5C842)](https://github.com/os233/ok-pp/releases)
 
 [![快速开始](https://img.shields.io/badge/快速开始-Go-F5C842?style=flat-square&labelColor=5B8BA8)](#快速开始)
 [![使用手册](https://img.shields.io/badge/使用手册-Go-F5C842?style=flat-square&labelColor=5B8BA8)](#使用手册)
@@ -24,7 +25,7 @@
 </div>
 
 > [!NOTE]
-> **首版准备中**：启动、日常领奖、钓鱼、寻路与常驻辅助已有实现，各任务的实机覆盖仍不均。当前适配目标为国际服、简体中文界面与 16:9 窗口；本文提供源码运行说明。
+> **v0.1.0 开发预览已发布**：启动、日常领奖、钓鱼、寻路与常驻辅助已有实现，各任务的实机覆盖仍不均。当前适配目标为国际服、简体中文界面与 16:9 窗口；首版仅提供源码运行，下载与变更见 [Releases](https://github.com/os233/ok-pp/releases)。
 
 ## 项目简介
 
@@ -38,6 +39,7 @@ ok-pp 是面向 HoYoverse《星布谷地》（Petit Planet）**国际服**的 Wi
 
 | 你要做什么 | 推荐入口 |
 | --- | --- |
+| 下载已发布版本 | [Releases](https://github.com/os233/ok-pp/releases) |
 | 第一次运行 ok-pp | [快速开始](#快速开始) → [使用手册](#使用手册) |
 | 查看当前能做什么 | [已实现功能](#已实现功能) |
 | 了解后台运行与 `ChildSession` | [完全后台运行与 ChildSession 架构指南](docs/background-and-child-session.md) |

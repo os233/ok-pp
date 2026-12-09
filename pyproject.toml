@@ -1,6 +1,6 @@
 [project]
 name = "ok-pp"
-version = "0.0.0"
+version = "0.1.0"
 description = "《星布谷地》（Petit Planet）自动化脚本，基于 ok-script"
 readme = "README.md"
 requires-python = "==3.12.*"

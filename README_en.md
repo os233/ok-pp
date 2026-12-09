@@ -15,13 +15,14 @@
 [![Client](https://img.shields.io/badge/client-Global-A8D5BA?style=flat-square&labelColor=5B8BA8)](#overview)
 [![Framework](https://img.shields.io/badge/framework-ok--script-E8A0A8?style=flat-square&labelColor=5B8BA8)](https://github.com/ok-oldking/ok-script)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-D9E8F5?style=flat-square&labelColor=5B8BA8)](#license)
+[![Release](https://img.shields.io/github/v/release/os233/ok-pp?include_prereleases&style=flat-square&label=release&labelColor=5B8BA8&color=F5C842)](https://github.com/os233/ok-pp/releases)
 
 [Quick start](#quick-start) · [Usage](#usage) · [Features](#implemented-features) · [Report an issue](https://github.com/os233/ok-pp/issues)
 
 </div>
 
 > [!NOTE]
-> **Preparing the first release.** Launching, daily rewards, fishing, navigation and resident assists are implemented, with uneven live test coverage. The current target is the global client with a Simplified Chinese UI in a 16:9 window. This guide covers running from source.
+> **v0.1.0 development preview is available.** Launching, daily rewards, fishing, navigation and resident assists are implemented, with uneven live test coverage. The current target is the global client with a Simplified Chinese UI in a 16:9 window. The first release is source-only; see [Releases](https://github.com/os233/ok-pp/releases) for downloads and changes.
 
 ## Overview
 
@@ -34,6 +35,7 @@ The separate mainland China client is outside the project scope. Templates and O
 | Goal | Start here |
 | --- | --- |
 | Run for the first time | [Quick start](#quick-start) → [Usage](#usage) |
+| Download a release | [Releases](https://github.com/os233/ok-pp/releases) |
 | Check available tasks | [Implemented features](#implemented-features) |
 | Understand background input and isolation | [Background & ChildSession guide](docs/background-and-child-session.md) |
 | Understand modules and startup dependencies | [Architecture](docs/architecture.md) |
@@ -134,7 +136,7 @@ This runs Ruff, the full pytest suite, bytecode compilation and whitespace check
 
 ## Planned work
 
-Feature scope takes inspiration from [MaaPetit](https://github.com/architect9331/MaaPetit), with implementation based on ok-script. Unfinished areas include crop and flower workbenches, offline recipes, more fishing scenes and long-run validation, reduced desktop focus borrowing, additional game UI languages, and release packaging and documentation.
+Feature scope takes inspiration from [MaaPetit](https://github.com/architect9331/MaaPetit), with implementation based on ok-script. Unfinished areas include crop and flower workbenches, offline recipes, more fishing scenes and long-run validation, reduced desktop focus borrowing, additional game UI languages, and packaged installers with signing and auto-update.
 
 ## Bug reports
 
