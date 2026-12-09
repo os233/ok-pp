@@ -1,173 +1,173 @@
 <div align="center">
 
-<img src="docs/banner.jpg" alt="ok-pp: automation script for Petit Planet" width="100%">
+<img src="docs/banner.jpg" alt="ok-pp — Petit Planet automation" width="100%">
 
-# ok-pp — Petit Planet (星布谷地) Windows Background Automation Script
+# ok-pp
+
+<p><b>Windows background automation for the global client of Petit Planet (星布谷地).</b></p>
+<p>Built on ok-script · Screen recognition and standard input interfaces</p>
 
 [简体中文](README.md) · **English**
 
-<img src="https://img.shields.io/badge/status-scaffold-F5C842?style=flat-square&labelColor=5B8BA8" alt="status: scaffold">
-<img src="https://img.shields.io/badge/platform-Windows-BFDDEB?style=flat-square&labelColor=5B8BA8" alt="platform: Windows">
-<img src="https://img.shields.io/badge/Python-3.12-F6E7B0?style=flat-square&labelColor=5B8BA8" alt="Python 3.12">
-<img src="https://img.shields.io/badge/framework-ok--script-E8A0A8?style=flat-square&labelColor=5B8BA8" alt="framework: ok-script">
-<img src="https://img.shields.io/badge/server-Global-A8D5BA?style=flat-square&labelColor=5B8BA8" alt="server: Global">
+[![Status](https://img.shields.io/badge/status-in_development-F5C842?style=flat-square&labelColor=5B8BA8)](#overview)
+[![Platform](https://img.shields.io/badge/platform-Windows-BFDDEB?style=flat-square&labelColor=5B8BA8)](#quick-start)
+[![Python](https://img.shields.io/badge/Python-3.12-F6E7B0?style=flat-square&labelColor=5B8BA8)](#quick-start)
+[![Client](https://img.shields.io/badge/client-Global-A8D5BA?style=flat-square&labelColor=5B8BA8)](#overview)
+[![Framework](https://img.shields.io/badge/framework-ok--script-E8A0A8?style=flat-square&labelColor=5B8BA8)](https://github.com/ok-oldking/ok-script)
+[![License](https://img.shields.io/badge/license-AGPL--3.0-D9E8F5?style=flat-square&labelColor=5B8BA8)](#license)
+
+[Quick start](#quick-start) · [Usage](#usage) · [Features](#implemented-features) · [Report an issue](https://github.com/os233/ok-pp/issues)
 
 </div>
 
-**ok-pp** is a Windows desktop automation script and daily helper bot for HoYoverse's *Petit Planet* (《星布谷地》 / PP) global server, built on ok-script and OnnxOCR (OpenVINO). Using pure screen recognition and simulated mouse/keyboard input—with no memory reading, game file edits, or process injection—it supports unobtrusive background runs and Windows `ChildSession` isolation for game launching, auto-dialogue, and upcoming daily routines.
-
 > [!NOTE]
-> **Current status (scaffold):** `ok-script` and the three-mode background interaction layer are up and running, and the task list includes "Launch Game", "Daily", and "Auto Dialogue". Game UI templates have not been captured yet, so every daily step is currently logged as skipped, and launcher / auto-dialogue calibration is still in progress.
+> **Preparing the first release.** Launching, daily rewards, fishing, navigation and resident assists are implemented, with uneven live test coverage. The current target is the global client with a Simplified Chinese UI in a 16:9 window. This guide covers running from source.
 
-<!-- TODO: Add a GUI screenshot or background-run demo GIF here once ready: ![ok-pp GUI demo](docs/screenshot-main.png) -->
+## Overview
 
-## What is this
+ok-pp uses screenshots, OCR and standard mouse/keyboard interfaces to automate repeated actions in *Petit Planet*. It does not read game memory, modify game files or inject into processes. It runs on the normal Windows desktop or in an isolated Windows `ChildSession`.
 
-Screen recognition plus simulated mouse and keyboard, to handle the part of *Petit Planet* you repeat every day: empty the mailbox, tap the check-ins, collect Loomi Footprints, then sit on the shore and fish. No memory reading, no game file changes, no process injection.
+The separate mainland China client is outside the project scope. Templates and OCR target the Simplified Chinese interface; this does not establish live compatibility with every server or display setup. The English README describes the tool; it does not add English game UI support.
 
-The global client uses a HoYoverse Account and has four servers: America, Asia, Europe, and TW/HK/MO. I play on Asia, so templates are built against the Asia Simplified Chinese UI first (16:9 windowed mode); other global servers share the same UI and should work. The CN client 「露卡之心」 is a separate build and out of scope.
+## Documentation
 
-### Implemented so far
+| Goal | Start here |
+| --- | --- |
+| Run for the first time | [Quick start](#quick-start) → [Usage](#usage) |
+| Check available tasks | [Implemented features](#implemented-features) |
+| Understand background input and isolation | [Background & ChildSession guide](docs/background-and-child-session.md) |
+| Understand modules and startup dependencies | [Architecture](docs/architecture.md) |
+| Use MCP and AI development tools | [AI automation guide](docs/ai-automation.md) |
+| Contribute | [Contributing](CONTRIBUTING.md) → [Project rules](AGENTS.md) |
+| Find guides and historical evidence | [Documentation index](docs/README.md) · [Acceptance records](docs/records/README.md) |
+| Report a problem | [GitHub Issues](https://github.com/os233/ok-pp/issues) |
 
-- **Three-mode background capture & input** — supports Windows `ChildSession` isolated runs (compatible with `ok-manager`) and standard desktop `WGC` + `PPInteraction` unobtrusive background input, verified on a live `PetitPlanet.exe` client.
-- **Multi-channel auto-launcher (pending full verification)** — detects Google Play Games on PC, the official launcher (`HYP.exe`), or direct client launch, with background OCR and focus-free CEF clicks.
-- **Auto-dialogue prototype (off by default)** — OCR-based top-right "Skip" detection, awaiting live 1920×1080 coordinate calibration.
-- **Daily task framework (waiting on templates)** — 6-step scheduler and gift-code deduplication in place for Mail, Event Check-in, Loomi Footprints, Encyclopedia, Galactic Bazaar social rewards, and Gift Codes.
-- **Developer & AI agent tooling** — includes `main_debug.py` and a headless MCP server entry (`start_mcp.py`).
+Technical guides and contribution instructions are currently in Chinese.
 
-## Features
+## Implemented features
 
-| Area | Tasks | Progress |
+| Area | Available behavior | Live coverage |
 | --- | --- | --- |
-| Dailies | Mail, event check-in, Loomi Footprints, Encyclopedia, Galactic Bazaar social rewards, gift codes | Task frame done, waiting on templates |
-| Launch | Launch Game: detects the Google Play / official launcher channel and starts the client | Written, not fully verified on a live game |
-| Resident assist | Auto-dialogue | Written, not calibrated, off by default |
-| Resident assist | Pickup, reel, eat, jump, clamming, bug catching, cooking | Planned |
-| Fishing | Coastal patrol, bazaar bridge, spot fishing | Planned |
-| Navigation | Beacon navigation, travel to Galactic Bazaar or a Neighbor | Planned |
-| Workbenches | Crop & compost, flower hybridizing, recipes (offline lookup) | Planned |
-| Other | Scheduled runs, hotkeys | Built into ok-script |
+| Launch and connection | Google Play / official launcher / direct launch detection, window binding, entering and closing the game | Google Play cross-session launch has acceptance records; other channels need more coverage |
+| Daily rewards | Mail, event check-in, Footprints, collection rewards, bazaar social rewards and gift codes; combined or individual tasks | Implemented; full step-by-step acceptance remains incomplete |
+| Fishing | Fixed spot, coastal patrol and bazaar bridge tasks; fish detection, line protection, competing-player avoidance and catch statistics | Coastal catches and a specific rock turnaround in all three modes have records; long runs and more scenes remain unverified |
+| Cooking and navigation | Cyan beacon navigation; cooking with purple/gold ingredient protection | Partial navigation and ChildSession cooking acceptance; further modes and ingredient cases need coverage |
+| Resident assists | 11 assists controlled from the quick-assist tab | Dialogue has acceptance records; other assists need more coverage |
+| Interface | Quick-assist and fishing-report tabs | Implemented, including local statistics export |
+| Developer tools | Debug GUI, headless MCP and single-task CLI | Implemented |
 
-The feature list follows [MaaPetit](https://github.com/architect9331/MaaPetit); the implementation uses ok-script instead.
+[Acceptance records](docs/records/README.md) describe specific scenes and dates, not full coverage of every task and mode. Normal desktop input includes temporary focus borrowing; see the [desktop regression record](docs/records/desktop-background-validation-2026-12-09.md).
 
-## Design goals
-
-- **See, don't guess** — act only on what's on screen; if something isn't recognized, stop and report instead of clicking blindly.
-- **Background when possible** — if the game and ok-script allow it, tasks run without taking your mouse.
-- **Chinese first** — templates, OCR, task names, and settings target Simplified Chinese; English comes later.
-- **Click, don't type** — pick tasks in ok-script's Qt GUI, no terminal needed.
-
-## Appearance
-
-ok-script currently has no project-level theme or color setting, so the look of the GUI is up to each user:
-
-- **Light / dark** — choose Light, Dark, or Use system setting under Settings.
-- **Accent color** — follows Windows "Personalization → Colors → Accent color". To match the banner's slate blue, set a system accent close to `#5B8BA8`; in light mode ok-script darkens the accent automatically so button text stays readable.
-- **Window backdrop** — the backdrop option (Mica / Acrylic / None) only appears in Settings on Windows 11; Windows 10 always uses a solid background.
-
-The project will not patch ok-script's UI code just for theming.
+Resident assists cover dialogue, pickup, jumping, eating, reeling, clamming, bug catching, rhythm challenges, cooking assistance, Footprints rewards and collection rewards. Trigger tasks are disabled by default; enable the assists you need in 「快捷辅助」 (Quick Assist) or the task page. The legacy `AutoDialogTask` only handles the story's top-right Skip button.
 
 ## Quick start
 
-> [!TIP]
-> Run the game windowed at 1920×1080 (or another 16:9 resolution) with the language set to Simplified Chinese.
-
-```powershell
-git clone https://github.com/os233/ok-pp.git
-cd ok-pp
-uv venv --python 3.12 .venv
-uv pip install --python .venv\Scripts\python.exe -r requirements.txt
-.venv\Scripts\python.exe main.py
-```
-
-Without uv: `py -3.12 -m venv .venv`, then `.venv\Scripts\python.exe -m pip install -r requirements.txt`.
-
 > [!IMPORTANT]
-> If the game or its launcher (`HYP.exe`) runs as administrator, start ok-pp as administrator too, or it can't interact with their windows. Google Play Games on PC accounts are detected automatically; with the global "启动方式" (Launch Method) setting, ok-pp opens the game launcher through the `googleplaygames://` protocol and clicks "Start Game" for you.
+> If the game or launcher runs as administrator, start ok-pp with administrator privileges too. Run the commands below in PowerShell. Reuse an existing `.venv` instead of recreating it.
 
-## Directory layout
+1. Prepare Windows 10/11 x64 and Python 3.12. Use the global game client, Simplified Chinese UI and a 16:9 window (minimum 1280×720; recommended 1920×1080).
+2. Clone and install:
 
-```text
-ok-pp/
-├── AGENTS.md                # mandatory rules for AI coding agents; Skills / docs routing
-├── main.py                  # end-user Qt GUI entry (MCP off)
-├── main_debug.py            # debug entry, more verbose logs
-├── start_mcp.py             # headless MCP entry for developers / AI agents
-├── .agents/skills/          # project Skills (incl. dynamic discovery of ok-script's bundled Skills)
-├── src/
-│   ├── config.py            # ok-script config: process, ChildSession, capture, interaction, OCR, task list
-│   ├── globals.py           # app-wide singleton (recipe and flower tables later)
-│   ├── core/
-│   │   └── game_locator.py  # dynamic discovery of game client, launcher, and distribution channel (no hard-coded paths)
-│   ├── interaction/
-│   │   ├── pp_interaction.py# PPInteraction: non-ChildSession unobtrusive background UI input + dual-channel keyboard
-│   │   ├── mouse_blocker.py # WH_MOUSE_LL low-level mouse guard (lease protection + physical motion replay)
-│   │   └── window.py        # window lookup, user-activity yielding, work-area bounds, DPI coords, SendInput helpers
-│   └── tasks/
-│       ├── BasePPTask.py    # shared base task (three-mode background routing, pause-aware loop, game keys)
-│       ├── LauncherTask.py  # detects Google Play / official launcher and clicks Start Game in the background
-│       ├── DailyTask.py     # dailies
-│       └── AutoDialogTask.py# auto-dialogue (trigger task)
-├── ok_templates/            # raw full 16:9 screenshots and source COCO annotations
-├── assets/
-│   ├── templates/           # runtime template PNGs exported by the Split pipeline
-│   └── coco_annotations.json# COCO metadata kept for backward compatibility
-├── docs/                    # architecture, full background / ChildSession, AI automation docs
-├── icons/icon.png
-├── tests/                   # pytest unit tests
-├── requirements.in          # direct dependencies
-├── requirements.txt         # pinned versions
-├── pyappify.yml             # PyAppify packaging
-└── pyproject.toml
-```
+   ```powershell
+   git clone https://github.com/os233/ok-pp.git
+   cd ok-pp
+   py -3.12 -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+   ```
 
-`configs/`, `logs/`, and `screenshots/` are created at runtime and are git-ignored.
+3. Start the GUI:
 
-## Development
+   ```powershell
+   .\.venv\Scripts\python.exe main.py
+   ```
+
+4. Select the running `PetitPlanet` window in the connection panel. Confirm the captured image, then select a task and start it.
+
+## Usage
+
+### Entry points
+
+| Entry | Purpose |
+| --- | --- |
+| `main.py` | User GUI; MCP disabled by default |
+| `main_debug.py` | Debug GUI with detailed logging |
+| `start_mcp.py` | Headless MCP for developers and AI agents |
+| `python -m ok run_task <Task> --config src.config:config -e` | Headless single-task execution, compatible with ok-manager queues |
+
+### Tasks and tabs
+
+1. Choose tasks on the task page. Launching and binding run automatically when the game is not bound; an existing binding allows the selected task to run directly. For a newly launched game, 「启动后自动进入游戏」 controls automatic entry into the world.
+2. Use 「快捷辅助」 (Quick Assist) to toggle the 11 assists or start daily, fishing, cooking and navigation tasks.
+3. Use 「渔获日报」 (Fishing Report) for daily catches, totals and species rankings. JSON exports and the ledger stay local.
+4. Match 「游戏按键」 (Game Keys) in global settings to any shortcuts you changed in the game.
+
+Common CLI task names include `LauncherTask`, `DailyTask`, `FishingTask`, `CoastalFishingTask`, `BazaarBridgeFishingTask`, `AutoCookTask`, `AutoNavigateTask` and `CloseGameTask`.
 
 ```powershell
-.venv\Scripts\python.exe main_debug.py     # start the GUI in debug mode
-.venv\Scripts\python.exe start_mcp.py      # headless MCP server for developers / AI agents
-.venv\Scripts\python.exe -m pytest         # run unit tests
-.venv\Scripts\python.exe -m ruff check src tests  # static checks
+.\.venv\Scripts\python.exe -m ok run_task DailyTask --config src.config:config -e
 ```
 
-- **Full background running** — supports Windows `ChildSession` isolated background runs (including scheduling inside an `ok-manager` child session), and unobtrusive background runs on a normal desktop via `WGC` + `PPInteraction` without `ChildSession`. See the [full background & ChildSession guide](docs/background-and-child-session.md) (Chinese).
-- **AI collaboration and conventions** — see [AGENTS.md](AGENTS.md), [architecture](docs/architecture.md), and the [AI automation & dev loop guide](docs/ai-automation.md) (Chinese).
-- **Adding a task** — subclass `BasePPTask` in `src/tasks/` and register it in `src/config.py`; templates use the `ok_templates/` + `assets/templates/` Split pipeline.
+### Background modes
 
-## Built with
+- **Host-controlled ChildSession:** capture and input pass through an agent in an isolated session. Requires a supported Windows environment, such as Pro, Enterprise or Education.
+- **Running inside ChildSession:** when launched there by a scheduler such as ok-manager, the framework uses `WGC` and `PynputInteraction` without nesting another session.
+- **Normal desktop:** `WGC` captures in the background and `PPInteraction` coordinates input. Keep the game window unminimized. Continuous keyboard input, camera movement and Alt clicks temporarily borrow focus, with restoration after the action; continuous movement can keep the game focused for its duration.
 
-- [ok-script](https://github.com/ok-oldking/ok-script) — the framework: capture, recognition, input, scheduling, GUI.
-- [OnnxOCR](https://github.com/ok-oldking/OnnxOCR) — Chinese OCR on OpenVINO.
-- [PyQt-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets) — GUI components.
-- [PyAppify](https://github.com/ok-oldking/pyappify) — exe packaging and auto-update.
-- [AutoSplit](https://github.com/Toufool/AutoSplit) — ideas for template slicing.
+### Troubleshooting
 
-## Reference projects
+- **Game window missing:** check that the game is running, unminimized and windowed at 16:9. Match its privilege level.
+- **Background keys do nothing:** normal desktop raw input relies on temporary focus borrowing. Consider ChildSession when isolation is required.
+- **Recognition errors:** use Simplified Chinese, default brightness and filters, and disable overlays that obscure the game.
+- **Game path:** discovered dynamically by `src/core/game_locator.py`; do not copy personal installation paths into public reports.
 
-- [MaaPetit](https://github.com/architect9331/MaaPetit) — a MaaFramework assistant for the same game; feature scope and terminology.
-- [ok-ap](https://github.com/longer-sausage/ok-ap) — *Azur Promilia*; project layout and task organization.
-- [ok-nte](https://github.com/BnanZ0/ok-nte) — *Neverness To Everness*; config, i18n, and docs.
-- [ok-use](https://github.com/ok-oldking/ok-use) — Windows desktop automation, used for UI work and acceptance checks.
+### Appearance
+
+Choose light, dark or system theme in Settings. Accent colors and window backgrounds depend on the framework and Windows environment; adjusting the theme does not require patching framework code.
+
+### Development checks
+
+```powershell
+.\.venv\Scripts\python.exe scripts\check.py
+```
+
+This runs Ruff, the full pytest suite, bytecode compilation and whitespace checks. See [Contributing](CONTRIBUTING.md) for environment preparation and [AGENTS.md](AGENTS.md) for individual commands and project constraints.
+
+## Planned work
+
+Feature scope takes inspiration from [MaaPetit](https://github.com/architect9331/MaaPetit), with implementation based on ok-script. Unfinished areas include crop and flower workbenches, offline recipes, more fishing scenes and long-run validation, reduced desktop focus borrowing, additional game UI languages, and release packaging and documentation.
+
+## Bug reports
+
+Open a [GitHub issue](https://github.com/os233/ok-pp/issues) with reproduction steps, expected and actual behavior, version or commit, Windows version, game language and resolution, launch channel, capture method and running mode.
+
+Redact account details, UID, personal paths and tokens before attaching screenshots or log excerpts. Do not upload runtime directories such as `configs/`, `logs/`, `screenshots/` or `user_data/`.
 
 ## Disclaimer
 
 > [!CAUTION]
-> Free and open source, for learning only. The script talks to the game only through the screen and input devices, but any third-party automation can get an account banned. Use at your own risk.
+> Free and open source, for learning and discussion. Any third-party automation carries account risk, even when it interacts only through the screen and input devices. Use at your own risk.
 
 > [!WARNING]
-> *Petit Planet* and 星布谷地 are trademarks of HoYoverse. This is a personal project with no affiliation to HoYoverse.
+> *Petit Planet* and 星布谷地 are HoYoverse trademarks. This is an independent personal project with no affiliation to HoYoverse.
+
+## Acknowledgments
+
+- [ok-script](https://github.com/ok-oldking/ok-script) — capture, recognition, input and task scheduling.
+- [OnnxOCR](https://github.com/ok-oldking/OnnxOCR) — Chinese OCR with OpenVINO.
+- [PyQt-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets) — GUI components.
+- [PyAppify](https://github.com/ok-oldking/pyappify) — packaging and updates.
+- [MaaPetit](https://github.com/architect9331/MaaPetit) — feature scope and terminology.
+- [ok-ww](https://github.com/ok-oldking/ok-wuthering-waves) / [ok-nte](https://github.com/BnanZ0/ok-nte) — documentation references.
 
 ## License
 
-This project's source code is licensed under **[AGPL-3.0-only](LICENSE)**. Third-party dependencies and assets remain subject to their own licenses.
+Source code is licensed under [AGPL-3.0-only](LICENSE). Third-party dependencies and assets retain their respective licenses.
 
 ---
 
 <div align="center">
 
-Get dailies and fishing working first, then the rest.<br>
-<sub>Until dailies and fishing work, everything else waits. Screenshots or feature requests: open an issue.</sub>
+A small planet, a daily routine of your own.<br>
+<sub>Reproducible reports with redacted screenshots are welcome.</sub>
 
 </div>

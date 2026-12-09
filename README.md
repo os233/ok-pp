@@ -2,170 +2,196 @@
 
 <img src="docs/banner.jpg" alt="ok-pp：《星布谷地》（Petit Planet）自动化脚本" width="100%">
 
-# ok-pp — 《星布谷地》(Petit Planet / PP) 国际服 Windows 后台自动化脚本
+# ok-pp
+
+<p><b>面向《星布谷地》（Petit Planet）国际服的 Windows 后台自动化脚本。</b></p>
+<p>基于 ok-script · 截图识别与模拟键鼠 · 不读内存 / 不改游戏文件 / 不注入进程</p>
 
 **简体中文** · [English](README_en.md)
 
-<img src="https://img.shields.io/badge/状态-骨架-F5C842?style=flat-square&labelColor=5B8BA8" alt="状态：骨架">
-<img src="https://img.shields.io/badge/平台-Windows-BFDDEB?style=flat-square&labelColor=5B8BA8" alt="平台：Windows">
-<img src="https://img.shields.io/badge/Python-3.12-F6E7B0?style=flat-square&labelColor=5B8BA8" alt="Python 3.12">
-<img src="https://img.shields.io/badge/框架-ok--script-E8A0A8?style=flat-square&labelColor=5B8BA8" alt="框架：ok-script">
-<img src="https://img.shields.io/badge/区服-国际服-A8D5BA?style=flat-square&labelColor=5B8BA8" alt="区服：国际服">
+[![状态-开发中](https://img.shields.io/badge/状态-开发中-F5C842?style=flat-square&labelColor=5B8BA8)](#项目简介)
+[![平台-Windows](https://img.shields.io/badge/平台-Windows-BFDDEB?style=flat-square&labelColor=5B8BA8)](#快速开始)
+[![Python-3.12](https://img.shields.io/badge/Python-3.12-F6E7B0?style=flat-square&labelColor=5B8BA8)](#快速开始)
+[![区服-仅国际服](https://img.shields.io/badge/区服-仅国际服-A8D5BA?style=flat-square&labelColor=5B8BA8)](#项目简介)
+[![框架-ok--script](https://img.shields.io/badge/框架-ok--script-E8A0A8?style=flat-square&labelColor=5B8BA8)](https://github.com/ok-oldking/ok-script)
+[![协议-AGPL--3.0](https://img.shields.io/badge/协议-AGPL--3.0-D9E8F5?style=flat-square&labelColor=5B8BA8)](#许可证)
+
+[![快速开始](https://img.shields.io/badge/快速开始-Go-F5C842?style=flat-square&labelColor=5B8BA8)](#快速开始)
+[![使用手册](https://img.shields.io/badge/使用手册-Go-F5C842?style=flat-square&labelColor=5B8BA8)](#使用手册)
+[![功能一览](https://img.shields.io/badge/功能一览-Go-F5C842?style=flat-square&labelColor=5B8BA8)](#已实现功能)
+[![反馈问题](https://img.shields.io/badge/反馈问题-Issue-F5C842?style=flat-square&labelColor=5B8BA8)](https://github.com/os233/ok-pp/issues)
 
 </div>
 
-**ok-pp** 是面向 HoYoverse《星布谷地》（Petit Planet，简称 PP）国际服的 Windows 桌面自动化脚本与日常辅助工具，基于 ok-script 与 OnnxOCR（OpenVINO）构建。通过纯截图识别与模拟键鼠完成启动游戏、自动跳过对话与后续一键日常、钓鱼等重复操作，支持 Windows 无感后台与 ChildSession 隔离运行，不读内存、不改游戏文件、不注入进程。
-
 > [!NOTE]
-> **当前进度（骨架阶段）**：`ok-script` 主程序与三模式后台交互层已跑通，任务列表已接入「启动游戏」「一键日常」和「自动对话」；但游戏界面模板尚未采集，目前「一键日常」各步骤会记作跳过，「启动游戏」与「自动对话」仍待实机完整校准。
+> **首版准备中**：启动、日常领奖、钓鱼、寻路与常驻辅助已有实现，各任务的实机覆盖仍不均。当前适配目标为国际服、简体中文界面与 16:9 窗口；本文提供源码运行说明。
 
-<!-- TODO: 后续补充主界面 GUI 或后台运行实拍截图：![ok-pp 主界面演示](docs/screenshot-main.png) -->
+## 项目简介
 
-## 这是什么
+ok-pp 是面向 HoYoverse《星布谷地》（Petit Planet）**国际服**的 Windows 自动化工具。它基于 ok-script，通过截图识别、OCR 与标准键鼠消息完成启动游戏、日常领奖、钓鱼、寻路、做菜和常驻辅助。
 
-国际版《星布谷地》（Petit Planet）使用 HoYoverse 通行证，包含 America、Asia、Europe、TW/HK/MO 四个区服。作者日常游玩亚服，模板与 OCR 优先按**简体中文界面（16:9 窗口模式）**制作，其他国际服区服使用简体中文界面同样兼容；国服「露卡之心」为独立客户端，本项目不作支持。
+面向国际服客户端，国服独立客户端不在支持范围。模板与 OCR 优先适配简体中文界面，游戏需以 16:9 窗口模式运行；不保证所有区服和显示环境均已实机验证。
 
-### 当前已落地能力
+程序通过画面识别与标准键鼠接口交互，不读取游戏内存、不修改游戏文件、不注入进程。可在普通桌面运行，也支持通过 Windows `ChildSession` 隔离运行。
 
-- **三模式后台交互与截图**：支持 Windows `ChildSession` 隔离后台（兼容 `ok-manager`）及普通桌面 `WGC` + `PPInteraction` 无感后台，已完成 `PetitPlanet.exe` 实机交互验证。
-- **多渠道自动启动（待完整验证）**：自动识别 Google Play Games on PC、官方启动器（`HYP.exe`）与直接启动，支持启动器后台 OCR 识别与零抢焦点击。
-- **自动对话原型（默认关闭）**：基于 OCR 检测右上角「跳过」按钮，待 1920×1080 实机坐标校准。
-- **一键日常框架（待采集模板）**：已实现飞件箱、活动签到、络米足迹、万象收藏、星空街市交游、兑换码 6 步调度与去重逻辑，模板到位后即可启用。
-- **开发者与 AI 协作支持**：内置 `main_debug.py` 调试入口与 `start_mcp.py` Headless MCP 服务。
+## 文档导航
 
-## 功能
+| 你要做什么 | 推荐入口 |
+| --- | --- |
+| 第一次运行 ok-pp | [快速开始](#快速开始) → [使用手册](#使用手册) |
+| 查看当前能做什么 | [已实现功能](#已实现功能) |
+| 了解后台运行与 `ChildSession` | [完全后台运行与 ChildSession 架构指南](docs/background-and-child-session.md) |
+| 了解模块分层 | [系统架构设计](docs/architecture.md) |
+| 使用 MCP / AI 协作开发 | [AI 自动化与开发闭环指南](docs/ai-automation.md) |
+| 从源码开发或新增任务 | [贡献指南](CONTRIBUTING.md) → [AGENTS.md](AGENTS.md) |
+| 查找全部指南与历史验收 | [文档索引](docs/README.md) · [阶段记录](docs/records/README.md) |
+| 反馈问题 | [提交 Issue](https://github.com/os233/ok-pp/issues) |
 
-| 分类 | 内容 | 进度 |
+## 已实现功能
+
+| 分类 | 已实现内容 | 实机状态 |
 | --- | --- | --- |
-| 日常 | 飞件箱、活动签到、络米足迹、万象收藏、星空街市交游、兑换码 | 任务框架已有，等模板 |
-| 启动 | 启动游戏：自动识别 Google Play / 官方启动器渠道并拉起客户端 | 已写，未完整实机验证 |
-| 常驻辅助 | 自动对话 | 已写，未校准，默认关 |
-| 常驻辅助 | 拾取、提竿、进食、跳跃、赶海、捕虫、做菜 | 计划中 |
-| 钓鱼 | 海岸巡逻、街市桥区、定点钓鱼 | 计划中 |
-| 寻路 | 信标导航、去星空街市或友邻身边 | 计划中 |
-| 工作台 | 农作物堆肥、花朵杂交、料理食谱（离线查询） | 计划中 |
-| 其他 | 定时任务、快捷键 | ok-script 自带 |
+| 启动与连接 | 自动识别 Google Play / 官方启动器 / 直接启动；绑定窗口、进入游戏与关闭游戏 | Google Play 跨会话启动已有验收；其他渠道待补 |
+| 日常与领奖 | 飞件箱、活动签到、足迹手册、万象收藏、街市交游与兑换码；可组合或单独运行 | 已实现，尚缺逐项全量验收 |
+| 自动钓鱼 | 定点、海岸巡逻、街市绕桥；鱼影识别、红线防断线、抢鱼回避与渔获台账 | 海岸钓获与三模式特定石礁掉头已有验收；长时与更多场景待补 |
+| 生活与寻路 | 青色信标 3D 寻路；自动做菜，含紫/金高品质食材保护 | 寻路与 ChildSession 做菜已有局部验收；更多模式与食材场景待补 |
+| 常驻辅助 | 11 项统一触发辅助，可在「快捷辅助」页签集中开关 | 自动对话已验收，其他子项待补 |
+| 界面 | 「快捷辅助」页签、「渔获日报 / 累计总览」页签 | 已实现，支持本地统计导出 |
+| 开发者工具 | `main_debug.py` 调试入口、`start_mcp.py` 无头 MCP、无头任务命令 | 已实现 |
 
-功能范围照着 [MaaPetit](https://github.com/architect9331/MaaPetit) 列的，实现换成 ok-script。
+实机状态来自[阶段验收记录](docs/records/README.md)，只覆盖记录中的具体场景，不能代表所有任务与三种模式均已通过。普通桌面模式存在动作期间的临时借焦，详见[后台回归记录](docs/records/desktop-background-validation-2026-12-09.md)。
 
-## 设计目标
+常驻辅助分为三组：
 
-- **能看就不猜** —— 只认屏幕上看得到的东西，认不出就停下来报错，不瞎点。
-- **能后台就后台** —— 游戏和 ok-script 允许的话，任务跑着不抢你的鼠标。
-- **能中文就中文** —— 模板、OCR、任务名、配置项都先做简体中文，英文以后补。
-- **能点就不敲** —— 用 ok-script 自带的 Qt 界面勾任务，不用开命令行。
+- **探索与互动**：自动对话、自动拾取、自动跳跃、自动吃食物。
+- **采集与小游戏**：自动提竿、自动赶海、自动捕虫、自动节奏挑战、辅助做菜。
+- **界面自动领奖**：足迹手册自动领取、万象收藏自动领取。
 
-## 外观
-
-ok-script 目前没有项目级的主题或配色配置，界面外观由用户在 GUI 里自己调：
-
-- **明暗主题**：「设置」里可选浅色、深色或跟随系统。
-- **强调色**：跟随 Windows「个性化 → 颜色 → 强调色」。想贴近横幅的雾蓝，可以在系统里把强调色设成 `#5B8BA8` 一类的颜色；浅色主题下 ok-script 会自动加深强调色，保证按钮文字可读。
-- **窗口背景**：只有 Windows 11 的「设置」里会出现背景材质选项（云母 / 亚克力 / 无），Windows 10 固定为纯色。
-
-项目不会为了换肤去改 ok-script 的界面代码。
+触发任务默认关闭，请在「快捷辅助」页签或任务页按需开启。旧版 `AutoDialogTask` 只处理剧情右上角「跳过」按钮，不能替代常驻辅助中的自动对话。
 
 ## 快速开始
 
-> [!TIP]
-> 游戏开窗口模式，1920×1080（或其他 16:9 分辨率），语言选简体中文。
-
-```powershell
-git clone https://github.com/os233/ok-pp.git
-cd ok-pp
-uv venv --python 3.12 .venv
-uv pip install --python .venv\Scripts\python.exe -r requirements.txt
-.venv\Scripts\python.exe main.py
-```
-
-不用 uv 的话，`py -3.12 -m venv .venv` 然后 `.venv\Scripts\python.exe -m pip install -r requirements.txt`，效果一样。
-
 > [!IMPORTANT]
-> 游戏和启动器（`HYP.exe`）如果以管理员身份运行，ok-pp 也要以管理员身份启动，否则点不进窗口。Google Play Games on PC 渠道账号会被自动识别，并在全局「启动方式」下经由 `googleplaygames://` 协议与星布谷地启动器自动完成拉起与点击「开始游戏」。
+> 游戏或启动器以管理员身份运行时，ok-pp 也需以管理员权限启动，否则可能无法向其窗口发送输入。以下命令在仓库根目录的 PowerShell 中执行；已有 `.venv` 时直接使用，不必重新创建。
 
-## 目录结构
+1. 准备 Windows 10/11 x64、Python 3.12。游戏使用国际服客户端，窗口模式、16:9 比例（最低 1280×720，推荐 1920×1080）、界面语言简体中文。
+2. 克隆仓库并安装依赖：
 
-```text
-ok-pp/
-├── AGENTS.md                # AI Coding 强制约束与 Skills / 文档路由总纲
-├── main.py                  # 终端用户 Qt GUI 入口（关闭 MCP）
-├── main_debug.py            # 调试入口，日志更详细
-├── start_mcp.py             # 开发者 / AI Agent 专用 Headless MCP 入口
-├── .agents/skills/          # 项目级 Skills（含 ok-script 官方技能动态发现）
-├── src/
-│   ├── config.py            # ok-script 配置：进程名、ChildSession、截图、交互层、OCR、任务列表
-│   ├── globals.py           # 全局单例（食谱表、花朵配方以后放这）
-│   ├── core/
-│   │   └── game_locator.py  # 游戏客户端、启动器与发行渠道动态自动发现（零硬编码路径）
-│   ├── interaction/
-│   │   ├── pp_interaction.py# PPInteraction：非 ChildSession 后台无感 UI 交互 + 双通道键盘
-│   │   ├── mouse_blocker.py # WH_MOUSE_LL 低级鼠标守卫（租约保护 + 物理位移累积回放）
-│   │   └── window.py        # 窗口枚举、用户活动礼让、工作区安全边界、DPI 坐标与 SendInput 封装
-│   └── tasks/
-│       ├── BasePPTask.py    # 统一任务基类（三模式后台路由、暂停感知 loop、游戏按键）
-│       ├── LauncherTask.py  # 自动识别 Google Play / 官方启动器并后台点击开始游戏
-│       ├── DailyTask.py     # 一键日常
-│       └── AutoDialogTask.py# 自动对话（触发任务）
-├── ok_templates/            # 原始 16:9 完整截图与源 COCO 标注
-├── assets/
-│   ├── templates/           # Split 拆分导出的运行期模板 PNG
-│   └── coco_annotations.json# 向后兼容的 COCO 元数据
-├── docs/                    # 架构设计、完全后台与 ChildSession、AI 自动化文档
-├── icons/icon.png
-├── tests/                   # pytest 单元测试
-├── requirements.in          # 直接依赖
-├── requirements.txt         # 锁定版本
-├── pyappify.yml             # PyAppify 打包配置
-└── pyproject.toml
-```
+   ```powershell
+   git clone https://github.com/os233/ok-pp.git
+   cd ok-pp
+   py -3.12 -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+   ```
 
-`configs/`、`logs/`、`screenshots/` 是运行时生成的，已经在 `.gitignore` 里。
+3. 启动 GUI：
 
-## 开发
+   ```powershell
+   .\.venv\Scripts\python.exe main.py
+   ```
+
+4. 在 ok-script 的连接面板选择已打开的 `PetitPlanet` 游戏窗口；确认画面正常后，回到任务页勾选任务并点击开始。
+
+## 使用手册
+
+### 运行入口
+
+| 入口 | 用途 |
+| --- | --- |
+| `main.py` | 终端用户 GUI，MCP 默认关闭 |
+| `main_debug.py` | 调试 GUI，输出详细日志 |
+| `start_mcp.py` | 开发者 / AI Agent 无头 MCP 服务 |
+| `python -m ok run_task <Task> --config src.config:config -e` | 无头运行单个任务，兼容 `ok-manager` 队列 |
+
+### 任务与页签
+
+1. 在「任务」页选择需要的任务。游戏未绑定时会自动执行启动与绑定；已绑定时直接运行所选任务。新启动游戏后的自动进游由「启动后自动进入游戏」设置控制。
+2. 在「快捷辅助」页签集中启停 11 项常驻辅助，或一键启动日常、钓鱼、做菜与寻路。
+3. 在「渔获日报」页签查看当日渔获、累计统计与鱼种排行，可导出 JSON；台账仅保存在本机。
+4. 若修改过游戏内快捷键，请在全局设置「游戏按键」中同步修改；改过键位而不更新配置会导致任务按键无效。
+
+常用任务类名：`LauncherTask`、`DailyTask`、`FishingTask`、`CoastalFishingTask`、`BazaarBridgeFishingTask`、`AutoCookTask`、`AutoNavigateTask`、`CloseGameTask`。
 
 ```powershell
-.venv\Scripts\python.exe main_debug.py     # 调试模式 GUI 启动
-.venv\Scripts\python.exe start_mcp.py      # 开发者 / AI Agent Headless MCP 服务
-.venv\Scripts\python.exe -m pytest         # 运行单元测试
-.venv\Scripts\python.exe -m ruff check src tests  # 静态代码检查
+.\.venv\Scripts\python.exe -m ok run_task DailyTask --config src.config:config -e
 ```
 
-- **完全后台运行**：支持 Windows `ChildSession` 隔离后台（含 `ok-manager` 子会话内调度），以及非 `ChildSession` 普通桌面的 `WGC` + `PPInteraction` 无感后台，详见 [完全后台运行与 ChildSession 架构指南](docs/background-and-child-session.md)。
-- **AI 协作与开发规范**：见 [AGENTS.md](AGENTS.md)、[系统架构设计](docs/architecture.md) 与 [AI 自动化与开发闭环指南](docs/ai-automation.md)。
-- **新增任务**：在 `src/tasks/` 继承 `BasePPTask`，到 `src/config.py` 登记；模板采用 `ok_templates/` + `assets/templates/` Split 管线。
+### 后台模式
 
-## 用到什么
+- **宿主控 `ChildSession`**：由宿主脚本隔离运行，抓图与输入经子会话代理转发；需 Windows 专业版 / 企业版 / 教育版等支持环境。
+- **`ChildSession` 内部运行**：由 `ok-manager` 等调度器放入子会话时，框架自动切换为 `WGC` + `PynputInteraction`。
+- **普通桌面后台**：使用 `WGC` 后台抓图与 `PPInteraction` 输入礼让；游戏窗口需保持非最小化。连续键盘或视角操作会临时借焦并在动作结束后归还，不是全程零切焦。
 
-- [ok-script](https://github.com/ok-oldking/ok-script) —— 框架本体，截图、识别、输入、任务调度、界面都靠它。
-- [OnnxOCR](https://github.com/ok-oldking/OnnxOCR) —— 中文 OCR，走 OpenVINO。
-- [PyQt-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets) —— 界面组件。
-- [PyAppify](https://github.com/ok-oldking/pyappify) —— 打包成 exe、自动更新。
-- [AutoSplit](https://github.com/Toufool/AutoSplit) —— 模板切图的思路。
+### 常见问题
 
-## 参考项目
+- **识别不到游戏窗口**：确认游戏已启动、以 16:9 窗口模式运行且未最小化；管理员权限需与游戏一致。
+- **后台按键无效果**：普通桌面模式的连续输入依赖借焦；需要更强隔离时请使用 `ChildSession`。
+- **画面识别异常**：建议使用默认亮度与游戏内滤镜，关闭帧率叠加层，并确认界面语言为简体中文。
+- **游戏路径**：由 `src/core/game_locator.py` 自动发现，不需要在 README 或配置中填写本机路径。
 
-- [MaaPetit](https://github.com/architect9331/MaaPetit) —— 同一个游戏的 MaaFramework 助手，功能范围和游戏术语照它来。
-- [ok-ap](https://github.com/longer-sausage/ok-ap) —— 《蓝色星原：旅谣》，工程结构和任务组织。
-- [ok-nte](https://github.com/BnanZ0/ok-nte) —— 《异环》，配置、多语言和文档。
-- [ok-use](https://github.com/ok-oldking/ok-use) —— Windows 桌面自动化，调界面和验收时用。
+### 界面外观
+
+在「设置」中选择浅色、深色或跟随系统；强调色与窗口背景由框架和 Windows 环境提供。项目保留现有横幅与界面风格，不需要修改框架代码即可调整主题。
+
+### 开发校验
+
+```powershell
+.\.venv\Scripts\python.exe scripts\check.py
+```
+
+该命令依次执行 Ruff、全量 pytest、字节码编译与空白检查。也可按 [AGENTS.md](AGENTS.md) 中的标准命令逐项运行。
+
+开发环境准备、依赖约束及提交规范见[贡献指南](CONTRIBUTING.md)。
+
+## 计划中功能
+
+功能范围参考 [MaaPetit](https://github.com/architect9331/MaaPetit)，实现基于 ok-script。以下方向尚未完成，顺序会按实机反馈调整：
+
+| 方向 | 计划内容 |
+| --- | --- |
+| 生活工作台 | 农作物堆肥、花朵杂交、料理食谱离线查询 |
+| 钓鱼扩展 | 更多岸线与鱼种、长时间巡逻稳定性回归 |
+| 后台交互 | 减少普通桌面模式的临时借焦，完善纯后台键盘与视角 |
+| 适配与本地化 | 英文 / 繁体中文界面，更多国际服显示环境 |
+| 发行与文档 | 稳定版安装包、自动更新与独立文档站 |
+
+## Bug 反馈
+
+请通过 [GitHub Issues](https://github.com/os233/ok-pp/issues) 提交 Bug 或建议，并尽量包含：
+
+- 问题现象与复现步骤；
+- ok-pp 版本或提交号、Windows 版本、区服、分辨率与游戏语言；
+- 运行模式（`ChildSession` / 普通桌面后台 / 子会话内部）与捕获方式；
+- 相关日志或截图，必要说明期望行为与实际行为。
+
+提交前请遮住账号、UID、本机绝对路径与令牌等敏感信息。`configs/`、`logs/`、`screenshots/`、`user_data/` 是运行期目录，不必提交。
 
 ## 免责声明
 
 > [!CAUTION]
-> 开源免费，仅供学习交流。程序只通过画面和键鼠与游戏交互，但任何第三方自动化工具都有被封号的可能，后果自负。
+> 本项目开源免费，仅供学习与交流。程序通过画面和键鼠与游戏交互，但任何第三方自动化工具都存在账号风险，请自行判断并承担后果。
 
 > [!WARNING]
-> 《星布谷地》、Petit Planet 是 HoYoverse 的商标。本项目是个人作品，和 HoYoverse 没有任何关系。
+> 《星布谷地》、Petit Planet 是 HoYoverse 的商标。本项目为个人作品，与 HoYoverse 无任何关联。
+
+## 致谢
+
+- [ok-script](https://github.com/ok-oldking/ok-script) —— 截图、识别、输入与任务调度框架。
+- [OnnxOCR](https://github.com/ok-oldking/OnnxOCR) —— 中文 OCR，基于 OpenVINO。
+- [PyQt-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets) —— 界面组件。
+- [PyAppify](https://github.com/ok-oldking/pyappify) —— 打包与更新。
+- [MaaPetit](https://github.com/architect9331/MaaPetit) —— 同游戏功能范围与术语参考。
+- [ok-ww](https://github.com/ok-oldking/ok-wuthering-waves) / [ok-nte](https://github.com/BnanZ0/ok-nte) —— 使用文档写法参考。
 
 ## 许可证
 
-本项目源代码采用 **[AGPL-3.0-only](LICENSE)**。第三方依赖及素材按各自的许可证执行。
+本项目源代码采用 [AGPL-3.0-only](LICENSE)。第三方依赖及素材按各自许可证执行。
 
 ---
 
 <div align="center">
 
-先把日常和钓鱼跑通，再谈别的。<br>
-<sub>日常和钓鱼跑通之前，别的都往后排。有截图或想要的功能，直接开 issue。</sub>
+一颗小星球，一段自己的日常。<br>
+<sub>欢迎提交附带复现步骤与脱敏截图的问题反馈。</sub>
 
 </div>

@@ -55,7 +55,7 @@
    - **纯后台原子突发通道（`foreground=False`）**：连续投递 `WM_ACTIVATE + WM_SETFOCUS + WM_KEYDOWN/UP`，以及 `WM_CHAR` 文本输入。激活通知不等于 `SetForegroundWindow`，不会改变系统前台。任务需用目标 UI 变化确认按键被游戏接收，不能仅看返回值。
 6. **批量保护上下文（`operate`）**：连续多次 UI 点击包裹在 `self.operate(...)` 内，全程只礼让、借用与回放还原一次光标。
 
-相对视角与 Alt HUD 点击沿用短暂借焦、执行、归还的实现。视角正常与异常路径均归还；Alt 点击先释放修饰键并归还焦点，再由光标保护上下文回放用户位置。当前验收范围见 [宿主桌面后台回归记录](desktop-background-validation-2026-12-09.md)。
+相对视角与 Alt HUD 点击沿用短暂借焦、执行、归还的实现。视角正常与异常路径均归还；Alt 点击先释放修饰键并归还焦点，再由光标保护上下文回放用户位置。当前验收范围见 [宿主桌面后台回归记录](records/desktop-background-validation-2026-12-09.md)。
 
 ## 1.5 启动器阶段（Google Play / 官方启动器）的三模式适配
 
@@ -70,7 +70,7 @@
 3. **宿主控 ChildSession 模式（模式 A）**：
    - `LauncherTask` 直接经子会话 Agent（`launch` / `configure` / `frame` / `front` / `click`）在子会话内部自动唤起 Google Play / 官方启动器、OCR 识别并点击「开始游戏 / 更新」，完成后立刻切回追踪 `PetitPlanet.exe` 并绑定宿主捕获与刷新顶栏状态，全程零干扰宿主机鼠标和前台。
 
-Google Play 协议唤起前会清理同用户、其他会话中已无《星布谷地》进程的用户后端及其产品目录内子进程，并等待它们全部退出。Google Play 首页本身也会启动 `crosvm.exe`，因此虚拟机存在不能单独作为游戏仍运行的依据；真实游戏进程仍会阻止迁移。目标会话、其他用户、其他产品目录与系统服务保持原有排除约束。宿主 GUI 启动与进程清理的实机结果见 [启动复验记录](fishing-turnaround-validation-2026-12-09.md#宿主直接启动修复复验)。
+Google Play 协议唤起前会清理同用户、其他会话中已无《星布谷地》进程的用户后端及其产品目录内子进程，并等待它们全部退出。Google Play 首页本身也会启动 `crosvm.exe`，因此虚拟机存在不能单独作为游戏仍运行的依据；真实游戏进程仍会阻止迁移。目标会话、其他用户、其他产品目录与系统服务保持原有排除约束。宿主 GUI 启动与进程清理的实机结果见 [启动复验记录](records/fishing-turnaround-validation-2026-12-09.md#宿主直接启动修复复验)。
 
 ## 1.6 常见问题排查
 

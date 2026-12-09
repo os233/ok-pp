@@ -1,0 +1,7 @@
+# Python 依赖按 AGENTS.md 由人工通过 pip-compile 维护，避免误升 ok-script 等核心运行时。
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

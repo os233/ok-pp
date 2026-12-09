@@ -53,7 +53,7 @@ from src.core.game_locator import calculate_pc_exe_path
 exe_path = calculate_pc_exe_path(None)
 ```
 
-若本机有管理员权限且游戏未启动，可通过 `ok-script` `StartController` 自动拉起，或在独立验收脚本中使用 `os.startfile` / `ok-use` 启动并等待 `UnityWndClass` 窗口出现且尺寸稳定。
+项目已关闭 `StartController` 直起客户端。游戏未启动时，由 `LauncherTask` 根据渠道经协议或启动器拉起，并等待游戏窗口稳定后绑定；新启动游戏的进游等待由 `EnterGameTask` 承接。Google Play 渠道应保留启动器链路，不能将定位到的 `PetitPlanet.exe` 当成通用直起入口，详见[启动契约](architecture.md#15-启动器接管与多渠道启动契约)。
 
 ## 1.4 推荐 AI 迭代与实机验收闭环
 
@@ -63,7 +63,7 @@ exe_path = calculate_pc_exe_path(None)
    - 修改已注册任务文件（`src/tasks/*.py`）后，调用 MCP `reload_tasks(task_ids=[...])` 并轮询 `get_run_status` 直至 `succeeded`。
    - 修改 `src/config.py`、`src/interaction/`、`src/core/` 等共享模块后，调用 `exit_process` 重启 `start_mcp.py`。
 3. **双视角实机后台验收**：
-   - 利用 `ok-use` 的 `list_windows` / `get_status` 确认测试期间前台窗口是其他应用（游戏窗口处于**非前台、被完全遮挡**状态）。
+   - 利用 `ok-use` 的 `list_windows` / `get_status` 记录动作前、动作期间和动作后的前台窗口与光标。普通桌面后台抓图可在游戏被遮挡时验证；原始按键、视角和 Alt 点击包含临时借焦，应核验动作完成后的归还，不能声称全程无切焦。
    - 调用 `ok-script` MCP 的 `screenshot()` 保存观察图，读取图片确认 WGC 截帧清晰完整（非黑屏/非旧帧）。
    - 调用 `run_code` 或薄包装 `run_task` harness 验证点击、滚轮、拖拽、按键与 `BasePPTask` 能力；动作前后核对：① 游戏画面确实发生预期变化；② `ok-use` 观测到的宿主机前台窗口未被永久抢占、物理光标恢复正常。
 4. **安全收尾**：

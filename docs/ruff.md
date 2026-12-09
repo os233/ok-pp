@@ -42,7 +42,9 @@
 .\.venv\Scripts\python.exe scripts\check.py
 ```
 
-入口依次检查 Ruff 版本、全仓无缓存 Ruff、全量 pytest、compileall 与 `git diff --check`，任一步失败即返回其退出码。它适用于本地开发和后续 CI 接入；本次未新增 CI 工作流或第三方工具依赖。
+入口依次检查 Ruff 版本、全仓无缓存 Ruff、全量 pytest、compileall 与 `git diff --check`，任一步失败即返回其退出码，适用于本地提交前自检。
+
+仓库 CI（`.github/workflows/test.yml`）在 `dev` / `main` 推送与 Pull Request 时于 `windows-latest` 上执行 `ruff check src tests` 与全量 pytest，Ruff 版本与本地 `required-version` 保持一致。
 
 ## 修改规则与升级版本
 
@@ -78,8 +80,8 @@ for field in current:
 '@ | .\.venv\Scripts\python.exe -
 ```
 
-## 本次验收
+## 规则显式化验收记录
 
 2026-12-09，以显式化前的实际设置和同版本隔离默认值分别核对：启用规则 407 → 407，允许修复规则集合 407 → 407，新增 0、删除 0；12 个文件级命名例外保持一致。完整质量检查通过：全仓 Ruff 零告警，pytest 306 passed、2 个既有上游 Qt 弃用告警，compileall 与 Git 空白检查退出码为 0。
 
-本次仅修改 Ruff 配置与本规范文档，未修改业务代码或执行游戏实机操作。此前告警清理的行为回归证据见 [全仓 Ruff 清理与回归验收](ruff-cleanup-2026-12-09.md)。
+本次仅修改 Ruff 配置与本规范文档，未修改业务代码或执行游戏实机操作。此前告警清理的行为回归证据见 [全仓 Ruff 清理与回归验收](records/ruff-cleanup-2026-12-09.md)。
