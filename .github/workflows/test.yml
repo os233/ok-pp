@@ -16,6 +16,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-python@v7
         with:
@@ -25,10 +27,16 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
-          python -m pip install pytest==9.2.0 ruff==0.17.6
+          python -m pip install pytest==9.2.0 pytest-cov==7.1.0 ruff==0.17.6
 
       - name: Ruff check
         run: python -m ruff check src tests
 
-      - name: Pytest
-        run: python -m pytest -q
+      - name: Pytest with coverage
+        run: python -m pytest -q --cov=src --cov-branch --cov-report=xml
+
+      - name: SonarQube Cloud scan
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: SonarSource/sonarqube-scan-action@v8.4.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

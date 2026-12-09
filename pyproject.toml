@@ -9,6 +9,10 @@ requires-python = "==3.12.*"
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 
+# CI 中 coverage.py 需写相对路径，Sonar 才能把报告中的文件对应到源码树。
+[tool.coverage.run]
+relative_files = true
+
 [tool.ruff]
 required-version = "==0.17.6"
 line-length = 120
