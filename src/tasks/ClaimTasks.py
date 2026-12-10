@@ -30,6 +30,7 @@ from src.runtime.task_clock import bind_task_clock, task_time
 from src.tasks.BasePPTask import BasePPTask
 from src.vision.claim_assist import (
     ENCYCLOPEDIA_CAPSULE_ROI,
+    ENCYCLOPEDIA_CATEGORY_HEADER_ROI,
     ENCYCLOPEDIA_CATEGORY_KEYWORDS,
     ENCYCLOPEDIA_HEADER_ROI,
     ENCYCLOPEDIA_MAIN_BADGE_ROI,
@@ -45,6 +46,7 @@ from src.vision.claim_assist import (
     find_gift_badges_roi,
     is_encyclopedia_bar_expanded,
     is_encyclopedia_main_header,
+    is_encyclopedia_value_header,
 )
 from src.vision.paths import data_path, vision_path
 
@@ -711,6 +713,20 @@ def run_claim_footprints(runtime: PPRuntime) -> bool:
     return returned
 
 
+def _on_encyclopedia_category_page(runtime: PPRuntime, frame: Any) -> bool:
+    """判定当前是否停在某个分类子页（植物/服饰等），而非收藏主桌面或收藏值页。"""
+    if frame is None or is_encyclopedia_main_header(runtime, frame):
+        return False
+    if is_encyclopedia_value_header(runtime, frame):
+        return False
+    if runtime.find_text(ENCYCLOPEDIA_CATEGORY_KEYWORDS, roi=ENCYCLOPEDIA_CATEGORY_HEADER_ROI, frame=frame) is None:
+        return False
+    return (
+        is_encyclopedia_bar_expanded(frame)
+        or runtime.find_text("收集度", roi=ENCYCLOPEDIA_CAPSULE_ROI, frame=frame) is not None
+    )
+
+
 def run_claim_encyclopedia(runtime: PPRuntime) -> bool:
     """打开万象收藏并按橙色角标依次领取各分类、子标签与收藏值里程碑奖励。"""
     badge_tpl = _load_bgr("ui", "gift_badge.png")
@@ -722,16 +738,8 @@ def run_claim_encyclopedia(runtime: PPRuntime) -> bool:
 
     claimed = 0
     in_main = is_encyclopedia_main_header(runtime, frame)
-    in_value_page = not in_main and runtime.find_text("万象收藏值", roi=ENCYCLOPEDIA_HEADER_ROI, frame=frame) is not None
-    in_category = (
-        not in_main
-        and not in_value_page
-        and runtime.find_text(ENCYCLOPEDIA_CATEGORY_KEYWORDS, roi=(70, 15, 220, 75), frame=frame) is not None
-        and (
-            is_encyclopedia_bar_expanded(frame)
-            or runtime.find_text("收集度", roi=ENCYCLOPEDIA_CAPSULE_ROI, frame=frame) is not None
-        )
-    )
+    in_value_page = not in_main and is_encyclopedia_value_header(runtime, frame)
+    in_category = not in_main and not in_value_page and _on_encyclopedia_category_page(runtime, frame)
 
     if in_value_page:
         claimed += claim_encyclopedia_collection_value_page(runtime, badge_tpl, return_to_main=True)
@@ -754,13 +762,27 @@ def run_claim_encyclopedia(runtime: PPRuntime) -> bool:
             return False
 
     tried_main_targets: set[str] = set()
-    for _ in range(8):
+    residual_badges = 0
+    category_visits = 0
+    for _ in range(10):
         if runtime.stopped:
             return False
         frame = _safe_capture(runtime)
         if frame is None:
             break
         if not is_encyclopedia_main_header(runtime, frame):
+            # 游戏会记住上次浏览的子页，从手机进入收藏后可能直接停在分类页或收藏值页；
+            # 此时先就地领取，避免连续点返回键却始终到不了主桌面。
+            if is_encyclopedia_value_header(runtime, frame):
+                claimed += claim_encyclopedia_collection_value_page(runtime, badge_tpl, return_to_main=True)
+                continue
+            if _on_encyclopedia_category_page(runtime, frame):
+                category_visits += 1
+                before = claimed
+                claimed += claim_encyclopedia_category_page(runtime, badge_tpl, return_to_main=True)
+                if category_visits >= 2 and claimed == before:
+                    break
+                continue
             runtime.click(ENCYCLOPEDIA_RETURN_PT[0], ENCYCLOPEDIA_RETURN_PT[1], post_delay=0.8)
             continue
         badges = find_gift_badges_roi(frame, badge_tpl, ENCYCLOPEDIA_MAIN_BADGE_ROI, threshold=0.76)
@@ -772,6 +794,7 @@ def run_claim_encyclopedia(runtime: PPRuntime) -> bool:
                 tried_main_targets.add(key)
                 next_target = (name, tx, ty)
                 break
+        residual_badges = len(badges)
         if next_target is None:
             break
 
@@ -783,7 +806,15 @@ def run_claim_encyclopedia(runtime: PPRuntime) -> bool:
             claimed += claim_encyclopedia_category_page(runtime, badge_tpl, return_to_main=True)
 
     returned = _finish_phone_subpage(runtime)
-    runtime.log(f"【领取万象收藏】完成：共领取 {claimed} 项收藏奖励。")
+    if claimed > 0:
+        runtime.log(f"【领取万象收藏】完成：共领取 {claimed} 项收藏奖励。")
+    elif residual_badges > 0:
+        runtime.log(f"【领取万象收藏】仍有 {residual_badges} 处角标未清除，本次领取 0 项，请复核现场。")
+    else:
+        runtime.log("【领取万象收藏】未发现可领取奖励，本次领取 0 项。")
+    info_set = getattr(getattr(runtime, "task", None), "info_set", None)
+    if callable(info_set):
+        info_set("领取", claimed)
     return returned
 
 
@@ -1136,7 +1167,13 @@ class ClaimEncyclopediaTask(BasePPTask):
             runtime = PPRuntime(self, allow_background=True)
             try:
                 ok = run_claim_encyclopedia(runtime)
-                self.info_set("状态", "已完成" if ok else "已跳过")
+                claimed = int(self.info.get("领取", 0) or 0)
+                if not ok:
+                    self.info_set("状态", "已跳过")
+                elif claimed > 0:
+                    self.info_set("状态", f"已完成（领取 {claimed} 项）")
+                else:
+                    self.info_set("状态", "已完成（无可领奖励）")
                 return ok
             finally:
                 runtime.release()

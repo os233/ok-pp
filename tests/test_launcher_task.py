@@ -579,6 +579,36 @@ def test_launcher_task_enter_game_full_flow_with_updating_and_popup():
     task.info_set.assert_any_call("当前阶段", "已进入游戏")
 
 
+def test_launcher_task_enter_game_presses_interact_key_on_intro_dialogue():
+    """每日播报遮住世界 HUD 时，进游任务必须按交互键推进而不是空等到超时。"""
+    task, _, _, _ = _make_bare_launcher_task(connected=True)
+    fake_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    task.next_frame = MagicMock(return_value=fake_frame)
+    task.click_box = MagicMock()
+    task.press = MagicMock()
+    task.ocr = MagicMock(return_value=[])
+
+    # 前 3 帧为开场播报（深色气泡 + 继续图标），之后连续两帧命中大世界 HUD
+    task._has_intro_dialogue = MagicMock(side_effect=[True, True, True, False, False])
+    world_seq = iter([False, False, False, True, True])
+    task._is_in_game_world = MagicMock(side_effect=lambda _f=None: next(world_seq, True))
+
+    now_box = [0.0]
+
+    def _next_frame():
+        now_box[0] += 0.5
+        return fake_frame
+
+    task.next_frame = MagicMock(side_effect=_next_frame)
+    task.active_time = MagicMock(side_effect=lambda: now_box[0])
+
+    assert task._enter_game(timeout=30.0) is True
+    assert task.press.call_count == 3
+    task.press.assert_called_with("交互", after_sleep=0.04)
+    # 进游阶段绝不代替玩家点选分支
+    task.click_box.assert_not_called()
+
+
 @pytest.mark.parametrize(
     ("ocr_text", "expected_msg"),
     [

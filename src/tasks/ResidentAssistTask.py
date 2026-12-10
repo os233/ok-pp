@@ -191,6 +191,8 @@ class ResidentAssistTask(BasePPTask, TriggerTask):
     FOOTPRINTS_COOLDOWN = 1.60
     ENCYCLOPEDIA_INTERVAL = 0.60
     ENCYCLOPEDIA_COOLDOWN = 1.60
+    # 同一静态收藏页 0 领取后先暂停，但到期必须重试；否则一次漏领会让该画面永久不再检查
+    ENCYCLOPEDIA_STALL_RETRY_S = 60.0
     TYPING_COOLDOWN = 0.12
     TEARDROP_COOLDOWN = 0.14
     CHOICE_COOLDOWN = 0.16
@@ -263,6 +265,7 @@ class ResidentAssistTask(BasePPTask, TriggerTask):
         self._fp_stalled_sig: np.ndarray | None = None
         self._enc_reject_sig: np.ndarray | None = None
         self._enc_stalled_sig: np.ndarray | None = None
+        self._enc_stalled_at = 0.0
         self._last_info_snapshot: tuple[int, int, int, int, int] | None = None
         self._choice_click_retries: int = 0
 
@@ -875,8 +878,10 @@ class ResidentAssistTask(BasePPTask, TriggerTask):
                             is_rej = self._enc_reject_sig is not None and not self._collection_vision.sig_changed(
                                 self._enc_reject_sig, hdr_sig
                             )
-                            is_stalled = self._enc_stalled_sig is not None and not self._collection_vision.sig_changed(
-                                self._enc_stalled_sig, body_sig
+                            is_stalled = (
+                                self._enc_stalled_sig is not None
+                                and not self._collection_vision.sig_changed(self._enc_stalled_sig, body_sig)
+                                and (now - self._enc_stalled_at) < self.ENCYCLOPEDIA_STALL_RETRY_S
                             )
                             if not is_rej and not is_stalled:
                                 in_main = claim_helpers.is_encyclopedia_main_header(runtime, frame)
@@ -918,6 +923,7 @@ class ResidentAssistTask(BasePPTask, TriggerTask):
                                         acted_any = True
                                     else:
                                         self._enc_stalled_sig = body_sig
+                                        self._enc_stalled_at = task_time.monotonic()
                             self._mark_cooldown("encyclopedia", task_time.monotonic(), self.ENCYCLOPEDIA_COOLDOWN)
                         elif want_enc:
                             self._mark_cooldown("encyclopedia", now, self.ENCYCLOPEDIA_INTERVAL)

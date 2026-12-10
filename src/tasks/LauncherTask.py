@@ -32,6 +32,7 @@ from src.core.game_locator import LAUNCHER_WINDOW_EXES, resolve_launch_target
 from src.core.google_play_sessions import GooglePlaySessionError, prepare_google_play_session
 from src.interaction.window import capture_window_client_bgr, click_window_bg, per_monitor_dpi
 from src.tasks.BasePPTask import BasePPTask
+from src.vision.dialogue_pickup_vision import DialogueDetector
 
 # 启动器右下角主操作按钮识别规则（按运行中 -> 更新 -> 开始的优先级判定）
 _RUNNING_RE = re.compile(r"(运行中|運行中|running)", re.IGNORECASE)
@@ -47,6 +48,7 @@ _UPDATE_MAX_EXTENSION_S = 900.0
 _REFRESH_RETRY_INTERVAL_S = 2.0
 _ENTER_CLICK_COOLDOWN_S = 3.0
 _POPUP_CLICK_COOLDOWN_S = 2.5
+_INTRO_DIALOGUE_COOLDOWN_S = 0.4
 _GAME_DISCONNECT_ABORT_SECONDS = 3.0
 _WORLD_HUD_STREAK_REQUIRED = 2
 _WORLD_HUD_THRESHOLD = 0.78
@@ -214,6 +216,8 @@ def _find_matching_window(
 
 class LauncherTask(BasePPTask):
     """通过 Google Play / 官方启动器全自动拉起并接管《星布谷地》游戏窗口。"""
+
+    _intro_dialogue_detector: DialogueDetector | None = None
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -1014,6 +1018,19 @@ class LauncherTask(BasePPTask):
                     return True
         return False
 
+    def _has_intro_dialogue(self, frame: Any) -> bool:
+        """判断当前帧是否为需要按交互键推进的开场对话。
+
+        每日播报使用深色气泡遮住世界 HUD，进游循环若不推进会一直等到超时；
+        这里只认继续/打字标记，不认分支选项，避免进游阶段代替玩家选择功能菜单。
+        """
+        if self._intro_dialogue_detector is None:
+            self._intro_dialogue_detector = DialogueDetector()
+        if not self._intro_dialogue_detector.ready:
+            return False
+        hit = self._intro_dialogue_detector.detect(frame)
+        return hit is not None and hit.kind in ("teardrop", "typing")
+
     def _enter_game(self, *, timeout: float) -> bool:
         """经统一 BasePPTask 后台接口推进标题画面、弹窗与加载，直至稳定进入大世界 HUD。
 
@@ -1028,7 +1045,8 @@ class LauncherTask(BasePPTask):
         disconnected_since: float | None = None
         seen_pause_start = getattr(getattr(self, "executor", None), "pause_start", None)
         seen_task_paused_total = float(getattr(self, "_active_time_paused_total", 0.0))
-        last_click_at = {"enter": -float("inf"), "popup_confirm": -float("inf")}
+        last_click_at = {"enter": -float("inf"), "popup_confirm": -float("inf"), "intro_dialogue": -float("inf")}
+        intro_dialogue_logged = False
 
         for frame in self.loop(time_out=max_deadline - start_at, yield_frame=True, raise_if_time_out=False):
             now = self.active_time()
@@ -1076,6 +1094,19 @@ class LauncherTask(BasePPTask):
                 continue
 
             world_streak = 0
+
+            # 每日播报等开场对话会盖住世界 HUD，且文本不匹配进游/弹窗规则，必须主动推进
+            if (
+                now - last_click_at["intro_dialogue"] >= _INTRO_DIALOGUE_COOLDOWN_S
+                and self._has_intro_dialogue(frame)
+            ):
+                if not intro_dialogue_logged:
+                    intro_dialogue_logged = True
+                    self.info_set("当前阶段", "推进开场对话")
+                    self.log_info("识别到开场对话继续标记，已按交互键自动推进")
+                self.press("交互", after_sleep=0.04)
+                last_click_at["intro_dialogue"] = now
+                continue
 
             # 1. 先检查中央至底部状态栏区域的阻断提示、热更新（如 y≈0.88~0.93「文件下载中」）与高风险弹窗上下文
             popup_boxes = (

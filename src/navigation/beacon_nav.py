@@ -27,6 +27,8 @@ MAP_PORTRAITS_ROI = (30, 570, 1020, 125)
 MAP_PORTRAIT_Y = 628
 MAP_PORTRAIT_XS = (107, 211, 315, 418, 521, 625, 729, 833, 937)
 MAP_SELECTED_NAME_ROI = (990, 425, 270, 75)
+# 带亲密度/每日互动面板时名字整体上移（实测云果名字在 y≈345），原 ROI 只覆盖按钮文字，需要一份上扩的回退区
+MAP_SELECTED_NAME_FALLBACK_ROI = (980, 250, 295, 300)
 MAP_TRACK_BTN_ROI = (990, 485, 270, 90)
 MAP_TRACK_BTN_FALLBACK = (1135, 527)
 MAP_CLOSE_PT = (1222, 40)
@@ -197,6 +199,19 @@ def _hit_xy(hit: object) -> tuple[int, int] | None:
     return None
 
 
+def _selected_name_matches(runtime: Any, frame: np.ndarray | None, target_name: str) -> bool:
+    """判断右侧信息面板是否已选中目标友邻。
+
+    社交信息面板的高度随亲密度/每日互动项变化，名字会整体上移或下移；
+    先查原 ROI 保证既有布局不变，未命中再查上扩的回退区。
+    """
+    if frame is None:
+        return False
+    if runtime.find_text(target_name, roi=MAP_SELECTED_NAME_ROI, frame=frame) is not None:
+        return True
+    return runtime.find_text(target_name, roi=MAP_SELECTED_NAME_FALLBACK_ROI, frame=frame) is not None
+
+
 def _select_map_target(runtime: Any, target_name: str, *, category: str = "友邻") -> bool:
     frame = runtime.capture()
     if category and callable(getattr(runtime, "click_text", None)):
@@ -210,7 +225,7 @@ def _select_map_target(runtime: Any, target_name: str, *, category: str = "友�
         if hit is not None:
             runtime.click(hit[0], hit[1], post_delay=0.6)
             check = runtime.capture()
-            if runtime.find_text(target_name, roi=MAP_SELECTED_NAME_ROI, frame=check) is not None:
+            if _selected_name_matches(runtime, check, target_name):
                 return True
 
     frame = runtime.capture()
@@ -221,7 +236,7 @@ def _select_map_target(runtime: Any, target_name: str, *, category: str = "友�
             continue
         runtime.click(sx, MAP_PORTRAIT_Y, post_delay=0.45)
         check = runtime.capture()
-        if runtime.find_text(target_name, roi=MAP_SELECTED_NAME_ROI, frame=check) is not None:
+        if _selected_name_matches(runtime, check, target_name):
             return True
     return False
 
