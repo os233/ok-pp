@@ -64,7 +64,7 @@ ACTION_TO_CONFIG_KEY: dict[str, tuple[str, str]] = {
 # 这些逻辑动作已验证依赖 Unity 原始输入；改绑按键不应把同一动作改成后台窗口消息。
 _RAW_INPUT_ACTIONS = frozenset(
     {
-        "phone", "menu", "tool_ring", "backpack", "interact", "skip", "jump",
+        "phone", "menu", "tool_ring", "backpack", "interact", "skip", "jump", "food",
         "cursor", "stow_tool", "slow_walk", "sprint", "forward", "backward", "left", "right",
     }
 )

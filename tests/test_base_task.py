@@ -373,6 +373,8 @@ def test_direct_game_action_keeps_raw_channel_after_rebinding():
 @pytest.mark.parametrize(("target", "resolved", "expected_foreground"), [
     ("interact", "m", True),
     ("forward", "z", True),
+    ("food", "z", True),
+    ("food", "m", True),
     ("map", "f", None),
 ])
 def test_runtime_action_routing_is_stable_after_rebinding(target, resolved, expected_foreground):
