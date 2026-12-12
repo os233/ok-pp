@@ -6,14 +6,40 @@ import re
 
 import psutil
 import pywintypes
+import win32api
 import win32con
 import win32gui
 import win32process
+import win32security
 
 from src.core.game_locator import GAME_EXE_NAME
 from src.interaction.window import post_window_message
 
 GAME_TITLE = re.compile(r"\s*(?:Petit\s*Planet|星布谷地)\s*", re.IGNORECASE)
+
+
+def check_input_privilege(hwnd: int) -> None:
+    """只查询窗口所属进程的提权标志，避免把跨权限输入失败误报为缺少工具。"""
+
+    def elevated(process) -> bool:
+        token = win32security.OpenProcessToken(process, win32con.TOKEN_QUERY)
+        try:
+            return bool(win32security.GetTokenInformation(token, win32security.TokenElevation))
+        finally:
+            token.Close()
+
+    try:
+        if elevated(win32api.GetCurrentProcess()):
+            return
+        _, pid = win32process.GetWindowThreadProcessId(hwnd)
+        process = win32api.OpenProcess(win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        try:
+            if elevated(process):
+                raise RuntimeError("游戏以管理员权限运行，当前脚本无法可靠输入。请以相同权限启动游戏和脚本。")
+        finally:
+            process.Close()
+    except pywintypes.error as exc:
+        raise RuntimeError("无法检查游戏窗口的输入权限，请检查窗口和进程状态") from exc
 
 
 def request_game_close(hwnd: int, window_class: str) -> psutil.Process | None:

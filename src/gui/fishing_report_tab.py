@@ -622,7 +622,8 @@ class FishingReportTab(CustomTab):
             summary_label = Label(summary, "body", row)
             summary_label.setWordWrap(True)
             rl.addWidget(summary_label, 1)
-            reason = str(sess.get("stop_reason") or ("进行中" if sess.get("status") == "running" else "已完成"))
+            running = sess.get("status") == "running" and mode_key != "assist"
+            reason = str(sess.get("stop_reason") or ("进行中" if running else "已完成"))
             reason_label = Label(reason, "caption", row)
             reason_label.setWordWrap(True)
             rl.addWidget(reason_label, 1)

@@ -34,7 +34,6 @@ from src.vision.claim_assist import (
     ENCYCLOPEDIA_RETURN_PT,
     FOOTPRINTS_HEADER_KEYWORDS,
     FOOTPRINTS_HEADER_ROI,
-    FOOTPRINTS_HUD_ENTRY_ROI,
     claim_encyclopedia_category_page,
     claim_encyclopedia_collection_value_page,
     claim_footprints_current_page,
@@ -579,19 +578,11 @@ def run_claim_footprints(runtime: PPRuntime) -> bool:
     in_fp = runtime.find_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, frame=frame) is not None
     if not in_fp:
         opened_via_shortcut = False
-        if _is_main_hud(runtime, frame):
-            if not runtime._use_background_input():
-                runtime.press_key("footprints", post_delay=0.9)
-                opened_via_shortcut = (
-                    runtime.wait_for_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, timeout=2.0) is not None
-                )
-            if (not opened_via_shortcut) and (
-                runtime.click_text("络米足迹", roi=FOOTPRINTS_HUD_ENTRY_ROI, post_delay=1.0) is not None
-            ):
-                opened_via_shortcut = (
-                    runtime.wait_for_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, timeout=2.5)
-                    is not None
-                )
+        # 持竿时大世界点击可能触发抛竿。快捷键失败只回退到已确认的手机界面。
+        if _is_main_hud(runtime, frame) and runtime.press_key("footprints", post_delay=0.9, allow_brief_focus=True):
+            opened_via_shortcut = (
+                runtime.wait_for_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, timeout=2.0) is not None
+            )
         if not opened_via_shortcut and _ensure_phone_open(runtime):
             runtime.click_text("络米足迹", roi=PHONE_APPS_ROI, post_delay=1.0)
         if runtime.wait_for_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, timeout=4.0) is None:

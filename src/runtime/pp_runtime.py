@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -248,6 +249,26 @@ class PPInputAdapter:
         from src.interaction.window import is_foreground
 
         return is_foreground(hwnd)
+
+    @contextmanager
+    def tool_wheel_scope(self):
+        """让 Unity 在归还焦点前处理松键，子会话和外层前台任务自行管理焦点。"""
+        if self.task.is_child_session_mode:
+            yield
+            return
+        from src.interaction.game_window import check_input_privilege
+
+        check_input_privilege(self.task._hwnd_adapter().hwnd)
+        if self.foreground():
+            yield
+            return
+        interaction = self.task._interaction()
+        if not interaction.begin_foreground_scope():
+            raise RuntimeError("未能置前游戏窗口，无法操作工具轮盘")
+        try:
+            yield
+        finally:
+            interaction.end_foreground_scope()
 
     def capturable(self) -> bool:
         return self.window_alive() and not self.minimized()
