@@ -81,7 +81,8 @@ Resident assists cover dialogue, pickup, jumping, eating, reeling, clamming, bug
    .\.venv\Scripts\python.exe main.py
    ```
 
-4. Select the running `PetitPlanet` window in the connection panel. Confirm the captured image, then select a task and start it.
+4. Check the mode and connection badge in Quick Assist. For an isolated session, connect Child Session and select the `ChildSession` capture method first.
+5. Start a task. The launcher tries to bind or start the game if needed. Select Google Play or the official launcher in 「启动方式」 if detection chooses the wrong channel. Keep the game window unminimized.
 
 ## Usage
 
@@ -92,7 +93,7 @@ Resident assists cover dialogue, pickup, jumping, eating, reeling, clamming, bug
 | `main.py` | User GUI; MCP disabled by default |
 | `main_debug.py` | Debug GUI with detailed logging |
 | `start_mcp.py` | Headless MCP for developers and AI agents |
-| `python -m ok run_task <Task> --config src.config:config -e` | Headless single-task execution, compatible with ok-manager queues |
+| `python -m ok run_task <Task> --config src.config:config` | Headless single-task execution, compatible with ok-manager queues |
 
 ### Tasks and tabs
 
@@ -104,14 +105,18 @@ Resident assists cover dialogue, pickup, jumping, eating, reeling, clamming, bug
 Common CLI task names include `LauncherTask`, `DailyTask`, `FishingTask`, `CoastalFishingTask`, `BazaarBridgeFishingTask`, `AutoCookTask`, `AutoNavigateTask` and `CloseGameTask`.
 
 ```powershell
-.\.venv\Scripts\python.exe -m ok run_task DailyTask --config src.config:config -e
+.\.venv\Scripts\python.exe -m ok run_task DailyTask --config src.config:config
 ```
+
+The optional `-e` flag asks the framework to close the game and the application on normal completion. Running Close Game alone skips automatic launch. New configurations request a graceful exit. Saved force-close choices remain active and may interrupt saving. Host-controlled ChildSession always requests a graceful close.
+
+Quick Assist shows the selected mode, window connection, pending starts, queued tasks and paused tasks. You can cancel a pending start or stop a running task. A connection badge alone cannot confirm that frames are updating or that the game accepted input.
 
 ### Background modes
 
 - **Host-controlled ChildSession:** capture and input pass through an agent in an isolated session. Requires a supported Windows environment, such as Pro, Enterprise or Education.
 - **Running inside ChildSession:** when launched there by a scheduler such as ok-manager, the framework uses `WGC` and `PynputInteraction` without nesting another session.
-- **Normal desktop:** `WGC` captures in the background and `PPInteraction` coordinates input. Keep the game window unminimized. Continuous keyboard input, camera movement and Alt clicks temporarily borrow focus, with restoration after the action; continuous movement can keep the game focused for its duration.
+- **Normal desktop** uses WGC for capture and PPInteraction for input. Keep the window unminimized. UI clicks may move the cursor briefly. Movement, camera turns and some shortcuts can temporarily bring the game forward. Auto Navigation holds focus for the entire task.
 
 ### Troubleshooting
 
@@ -156,7 +161,9 @@ Redact account details, UID, personal paths and tokens before attaching screensh
 - [OnnxOCR](https://github.com/ok-oldking/OnnxOCR) — Chinese OCR with OpenVINO.
 - [PyQt-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets) — GUI components.
 - [PyAppify](https://github.com/ok-oldking/pyappify) — packaging and updates.
-- [MaaPetit](https://github.com/architect9331/MaaPetit) — feature scope and terminology.
+- [MaaPetit](https://github.com/architect9331/MaaPetit) informed the checks after casting.
+- [better-petit-planet](https://github.com/Sonder9999/better-petit-planet) informed how pickup prompts are tracked across frames.
+- The [XXB overview](https://github.com/mywen35-beep/XXB) provided a reference for fishing modes and statistics. [ok-ef](https://github.com/AliceJump/ok-end-field) provided a reference for launcher integration.
 - [ok-ww](https://github.com/ok-oldking/ok-wuthering-waves) / [ok-nte](https://github.com/BnanZ0/ok-nte) — documentation references.
 
 ## License

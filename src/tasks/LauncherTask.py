@@ -16,11 +16,6 @@ import os
 import re
 from typing import Any, NoReturn
 
-import psutil
-import pywintypes
-import win32con
-import win32gui
-import win32process
 from ok import TaskDisabledException, communicate, og
 from ok.child_session.protocol import AgentError
 from ok.child_session.win_api import current_session_id
@@ -30,7 +25,17 @@ from qfluentwidgets import FluentIcon
 from src.config import GAME_EXE, GAME_HWND_CLASS, launch_option
 from src.core.game_locator import LAUNCHER_WINDOW_EXES, resolve_launch_target
 from src.core.google_play_sessions import GooglePlaySessionError, prepare_google_play_session
-from src.interaction.window import capture_window_client_bgr, click_window_bg, per_monitor_dpi
+from src.interaction.launcher_window import (
+    MIN_USABLE_WINDOW_SIZE as _MIN_USABLE_WINDOW_SIZE,
+)
+from src.interaction.launcher_window import (
+    client_size as _get_client_size,
+)
+from src.interaction.launcher_window import (
+    find_matching_window as _find_matching_window,
+)
+from src.interaction.launcher_window import restore_launcher
+from src.interaction.window import capture_window_client_bgr, click_window_bg, is_minimized
 from src.tasks.BasePPTask import BasePPTask
 from src.vision.dialogue_pickup_vision import DialogueDetector
 
@@ -40,7 +45,6 @@ _UPDATE_RE = re.compile(r"(更新|update|下载|下載|download|获取游戏|獲
 _START_RE = re.compile(r"(开始游戏|開始遊戲|启动游戏|啟動遊戲|start\s*game|^start$|launch)", re.IGNORECASE)
 _LAUNCHER_TITLE_RE = re.compile(r"(petit\s*planet|星布谷地|hoyoplay|米哈游启动器)", re.IGNORECASE)
 
-_MIN_USABLE_WINDOW_SIZE = (640, 360)
 _GAME_WINDOW_STABLE_SECONDS = 3.0
 _START_CLICK_COOLDOWN_S = 10.0
 _UPDATE_CLICK_COOLDOWN_S = 15.0
@@ -131,92 +135,10 @@ def classify_launcher_button(text: str) -> str | None:
     return None
 
 
-def _get_client_size(hwnd: int) -> tuple[int, int]:
-    try:
-        with per_monitor_dpi():
-            left, top, right, bottom = win32gui.GetClientRect(hwnd)
-        return max(0, int(right - left)), max(0, int(bottom - top))
-    except pywintypes.error:
-        return 0, 0
-
-
-def _find_matching_window(
-    exe_names: tuple[str, ...] | list[str],
-    *,
-    hwnd_class: str | None = None,
-    title_pattern: re.Pattern[str] | None = None,
-    min_size: tuple[int, int] = _MIN_USABLE_WINDOW_SIZE,
-    require_visible: bool = True,
-) -> dict[str, Any] | None:
-    """枚举满足进程名、类名/标题与最小客户区尺寸要求的顶层窗口。"""
-    exe_set = {str(name).casefold() for name in exe_names if name}
-    if not exe_set:
-        return None
-
-    pid_map: dict[int, str] = {}
-    for proc in psutil.process_iter(["pid", "name"]):
-        try:
-            pname = proc.info.get("name") or ""
-            if pname.casefold() in exe_set:
-                pid_map[int(proc.info["pid"])] = pname
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
-    if not pid_map:
-        return None
-
-    candidates: list[tuple[bool, int, dict[str, Any]]] = []
-
-    def _visit(hwnd: int, _lparam: int) -> bool:
-        try:
-            if not win32gui.IsWindow(hwnd) or not win32gui.IsWindowEnabled(hwnd):
-                return True
-            visible = bool(win32gui.IsWindowVisible(hwnd))
-            if require_visible and not visible:
-                return True
-            _, pid = win32process.GetWindowThreadProcessId(hwnd)
-            proc_name = pid_map.get(int(pid))
-            if not proc_name:
-                return True
-            cls_name = win32gui.GetClassName(hwnd) or ""
-            if hwnd_class and cls_name != hwnd_class:
-                return True
-            title = win32gui.GetWindowText(hwnd) or ""
-            if title_pattern and not title_pattern.search(title):
-                return True
-            iconic = bool(win32gui.IsIconic(hwnd))
-            w, h = _get_client_size(hwnd)
-            if not iconic and (w < min_size[0] or h < min_size[1]):
-                return True
-            candidates.append(
-                (
-                    not iconic,
-                    w * h,
-                    {
-                        "hwnd": int(hwnd),
-                        "pid": int(pid),
-                        "process": proc_name,
-                        "hwnd_class": cls_name,
-                        "title": title,
-                        "width": w,
-                        "height": h,
-                        "iconic": iconic,
-                    },
-                )
-            )
-        except pywintypes.error:
-            return True
-        return True
-
-    try:
-        win32gui.EnumWindows(_visit, 0)
-    except (pywintypes.error, OSError):
-        pass
-    return max(candidates, key=lambda item: (item[0], item[1]))[2] if candidates else None
-
-
 class LauncherTask(BasePPTask):
     """通过 Google Play / 官方启动器全自动拉起并接管《星布谷地》游戏窗口。"""
 
+    can_start_unbound = True
     _intro_dialogue_detector: DialogueDetector | None = None
 
     def __init__(self, *args, **kwargs):
@@ -244,7 +166,14 @@ class LauncherTask(BasePPTask):
     @property
     def enable_after_start(self) -> bool:
         """已绑定的游戏不再作为其他任务的启动前置，避免打断任务所需的当前界面。"""
-        return self._enable_when_unbound and not self._is_game_bound()
+        if not self._enable_when_unbound or self._is_game_bound():
+            return False
+        # 单独关闭游戏时不能先把游戏拉起来。空请求仍保留原有的执行器启动行为。
+        controller = getattr(getattr(self, "_app", None), "start_controller", None)
+        if controller is None:
+            return True
+        pending = [task for task in self.executor.get_all_tasks() if controller.is_task_pending(task)]
+        return not pending or any(not getattr(task, "can_start_unbound", False) for task in pending)
 
     @enable_after_start.setter
     def enable_after_start(self, value: bool) -> None:
@@ -270,7 +199,8 @@ class LauncherTask(BasePPTask):
             return
 
         def _guarded_next_frame(*args, **kwargs):
-            if getattr(executor, "current_task", None) is self and not can_capture():
+            current = getattr(executor, "current_task", None)
+            if getattr(current, "can_start_unbound", False) and not can_capture():
                 return None
             return orig_next_frame(*args, **kwargs)
 
@@ -301,15 +231,12 @@ class LauncherTask(BasePPTask):
         """在 1080p 屏幕或子会话下自动适配超出屏幕边界的带边框游戏窗口，避免触发 pos_invalid 暂停。"""
         dm = self._device_manager()
         hwnd_win = getattr(dm, "hwnd_window", None)
-        if hwnd_win is None or getattr(hwnd_win, "is_child_session", False):
+        if hwnd_win is None or self.runtime_mode == "child_session_host":
             return
         hwnd = int(getattr(hwnd_win, "hwnd", 0) or 0)
         if not hwnd or getattr(hwnd_win, "pos_valid", True):
             return
-        try:
-            if win32gui.IsIconic(hwnd):
-                return
-        except pywintypes.error:
+        if is_minimized(hwnd):
             return
         executor = getattr(self, "executor", None)
         resize_to = ((getattr(executor, "config", None) or {}).get("supported_resolution") or {}).get("resize_to")
@@ -384,7 +311,7 @@ class LauncherTask(BasePPTask):
     def _run_once(self) -> bool:
         dm = self._device_manager()
         # 模式 A（宿主控 ChildSession）：经子会话 Agent 全自动完成启动器/游戏拉起与接管
-        if dm is not None and callable(getattr(dm, "uses_child_session", None)) and dm.uses_child_session():
+        if self.runtime_mode == "child_session_host":
             return self._run_child_session_host(dm)
 
         # 已运行快路径：游戏窗口已存在时直接绑定并刷新连接状态，不重新唤起启动器
@@ -446,7 +373,7 @@ class LauncherTask(BasePPTask):
             launcher_win = self._find_launcher_window()
             if launcher_win is not None:
                 if launcher_win.get("iconic"):
-                    win32gui.ShowWindow(launcher_win["hwnd"], win32con.SW_RESTORE)
+                    restore_launcher(launcher_win["hwnd"])
                     self._pause_aware_wait(0.5)
                     launcher_win = self._find_launcher_window() or launcher_win
                 self.log_info(
@@ -459,6 +386,21 @@ class LauncherTask(BasePPTask):
             "等待启动器超时",
             "等待星布谷地启动器窗口超时，请检查 Google Play Games 或启动器是否正常弹出",
         )
+
+    def _launcher_action(self, frame: Any) -> tuple[str, Any] | None:
+        """两个桌面的 OCR 均以运行中、更新、启动为优先级，避免识别框顺序导致重复启动。"""
+        boxes = self.ocr(
+            x=0.65, y=0.76, to_x=0.96, to_y=0.97, frame=frame, name="launcher_action_roi", log=False
+        )
+        matches = {}
+        for box in boxes or ():
+            action = classify_launcher_button(box.name)
+            if action:
+                matches.setdefault(action, box)
+        for action in ("running", "update", "start"):
+            if action in matches:
+                return action, matches[action]
+        return None
 
     def _drive_launcher_to_start_game(self, launcher_win: dict[str, Any], *, timeout: float) -> None:
         """独立抓取启动器画面，通过 OCR 识别并后台点击「开始游戏 / 更新」。
@@ -488,27 +430,7 @@ class LauncherTask(BasePPTask):
                 self._pause_aware_wait(0.5)
                 continue
 
-            # 右下角主按钮区域（覆盖「开始游戏」「更新游戏」「运行中」等主动作胶囊按钮）
-            ocr_boxes = (
-                self.ocr(
-                    x=0.65,
-                    y=0.76,
-                    to_x=0.96,
-                    to_y=0.97,
-                    frame=frame,
-                    name="launcher_action_roi",
-                    log=False,
-                )
-                or []
-            )
-
-            matched_action: tuple[str, Any] | None = None
-            for box in ocr_boxes:
-                action = classify_launcher_button(getattr(box, "name", ""))
-                if action is not None:
-                    matched_action = (action, box)
-                    break
-
+            matched_action = self._launcher_action(frame)
             now = self.active_time()
             if matched_action is None:
                 self._pause_aware_wait(0.6)
@@ -552,9 +474,10 @@ class LauncherTask(BasePPTask):
         """将识别框中心映射回启动器客户区坐标，发送纯后台点击（自动路由 CEF 渲染子窗口）。"""
         top_hwnd = int(launcher_win.get("hwnd") or 0)
         if not top_hwnd:
-            return
+            self._abort_task("启动器已断开", "启动器窗口已失效，无法点击")
         cx, cy = self._box_center_in_client(top_hwnd, box, frame_shape=frame_shape)
-        click_window_bg(top_hwnd, cx, cy)
+        if not click_window_bg(top_hwnd, cx, cy):
+            self._abort_task("启动器点击失败", "启动器点击投递失败，请检查窗口状态和进程权限")
 
     def _box_center_in_client(
         self,
@@ -710,7 +633,9 @@ class LauncherTask(BasePPTask):
         except AgentError:
             return False
         for win in windows:
-            if win.get("class") == GAME_HWND_CLASS and "petitplanet" in str(win.get("title") or "").casefold():
+            if win.get("class") == GAME_HWND_CLASS and re.search(
+                r"petit\s*planet|星布谷地", win.get("title") or "", re.IGNORECASE
+            ):
                 return True
         return False
 
@@ -764,6 +689,15 @@ class LauncherTask(BasePPTask):
 
         self._attach_child_session_game(dm, client, timeout=timeout, require_stable=True)
         return self._maybe_enter_game()
+
+    def _click_remote_launcher(self, client: Any, x: int, y: int) -> None:
+        """代理拒绝输入后不能把窗口消失误判为已启动。"""
+        try:
+            if not client.call("front")["ok"]:
+                self._abort_task("启动器置前失败", "子会话内启动器置前失败，已取消点击")
+            client.call("click", x=x, y=y, key="left", down_time=0.05)
+        except AgentError as exc:
+            self._abort_task("启动器点击失败", f"子会话启动器点击失败，{exc}", cause=exc)
 
     def _drive_child_session_launcher(self, client: Any, *, timeout: float) -> None:
         """在子会话中临时追踪启动器窗口，通过 OCR 与子会话内真实点击完成「开始游戏 / 更新」。"""
@@ -836,25 +770,7 @@ class LauncherTask(BasePPTask):
                     self._pause_aware_wait(0.5)
                     continue
 
-                ocr_boxes = (
-                    self.ocr(
-                        x=0.65,
-                        y=0.76,
-                        to_x=0.96,
-                        to_y=0.97,
-                        frame=frame,
-                        name="launcher_action_roi",
-                        log=False,
-                    )
-                    or []
-                )
-                matched_action: tuple[str, Any] | None = None
-                for box in ocr_boxes:
-                    action = classify_launcher_button(getattr(box, "name", ""))
-                    if action is not None:
-                        matched_action = (action, box)
-                        break
-
+                matched_action = self._launcher_action(frame)
                 now = self.active_time()
                 if matched_action is None:
                     self._pause_aware_wait(0.6)
@@ -881,16 +797,14 @@ class LauncherTask(BasePPTask):
                     deadline = min(max_deadline, max(deadline, now + 60.0))
                     if now - last_click_at["update"] >= _UPDATE_CLICK_COOLDOWN_S:
                         self.log_info(f"子会话启动器需要更新，点击按钮: {getattr(box, 'name', '')}")
-                        client.try_call("front")
-                        client.try_call("click", x=cx, y=cy, key="left", down_time=0.05)
+                        self._click_remote_launcher(client, cx, cy)
                         last_click_at["update"] = now
                     self._pause_aware_wait(1.0)
                     continue
 
                 if action == "start" and now - last_click_at["start"] >= _START_CLICK_COOLDOWN_S:
                     self.log_info(f"识别到子会话启动器按钮「{getattr(box, 'name', '')}」，执行点击 ({cx}, {cy})")
-                    client.try_call("front")
-                    client.try_call("click", x=cx, y=cy, key="left", down_time=0.05)
+                    self._click_remote_launcher(client, cx, cy)
                     last_click_at["start"] = now
                     clicked_start = True
                     self._pause_aware_wait(1.0)
@@ -956,11 +870,9 @@ class LauncherTask(BasePPTask):
         else:
             self._abort_task("绑定失败", "绑定子会话《星布谷地》游戏捕获失败")
 
-        client.try_call("front")
-        if self.runtime_mode == "child_session_internal":
-            hwnd_win = getattr(dm, "hwnd_window", None)
-            if hwnd_win is not None and callable(getattr(hwnd_win, "bring_to_front", None)):
-                hwnd_win.bring_to_front()
+        front = client.try_call("front")
+        if not front or not front.get("ok"):
+            self._abort_task("游戏置前失败", "无法在子会话内置前游戏，请检查子会话连接及遮挡窗口")
 
         self._sync_connected_device_ui(dm, self._verify_game_capture())
         self.info_set("当前阶段", "游戏已就绪")
@@ -998,7 +910,7 @@ class LauncherTask(BasePPTask):
     def _is_game_window_alive(self) -> bool:
         """检查目标游戏窗口（或子会话内游戏窗口）当前是否仍存活，避免断连后死等进游超时。"""
         dm = self._device_manager()
-        if dm is not None and callable(getattr(dm, "uses_child_session", None)) and dm.uses_child_session():
+        if self.runtime_mode == "child_session_host":
             client = dm.child_session_client()
             info = client.try_call("window_info") if client is not None else None
             return bool(isinstance(info, dict) and info.get("exists"))
@@ -1174,6 +1086,8 @@ class LauncherTask(BasePPTask):
 
 class EnterGameTask(LauncherTask):
     """独立执行进游依赖，避免启动绑定任务被登录、更新或 HUD 识别长期占用。"""
+
+    can_start_unbound = False
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

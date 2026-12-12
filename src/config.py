@@ -7,6 +7,7 @@
 import os
 
 from ok import ConfigOption
+from ok.child_session import win_api
 
 from src.core.game_locator import DEFAULT_GOOGLE_PLAY_URI, calculate_pc_exe_path
 from src.interaction import PPInteraction
@@ -17,6 +18,13 @@ version = "dev"
 GAME_EXE = "PetitPlanet.exe"
 GAME_HWND_CLASS = "UnityWndClass"
 REPO_URL = "https://github.com/os233/ok-pp"
+
+
+def _windows_interaction() -> list[type[PPInteraction] | str]:
+    """仅向运行在 ChildSession 内的进程声明 Pynput，维持宿主的交互约束。"""
+    in_child_session, _ = win_api.in_child_session()
+    return ["Pynput"] if in_child_session else [PPInteraction]
+
 
 game_key_option = ConfigOption(
     "游戏按键",
@@ -101,7 +109,8 @@ launch_option = ConfigOption(
     },
     description="控制启动游戏时是否经 Google Play Games 与星布谷地官方启动器拉起客户端",
     config_description={
-        "启动模式": "自动识别会只读检测游戏渠道：Google Play 渠道走协议唤起启动器，否则优先官方启动器",
+        "启动模式": "通过 Windows 安装记录识别渠道。Google Play 版优先使用注册协议，其他版本优先使用官方启动器。"
+        "识别不准时可手动选择。",
         "Google Play 协议": "Google Play Games on PC 启动协议地址（通常无需修改）",
         "等待启动超时(秒)": "等待启动器就绪与游戏窗口出现的超时上限（更新期间自动顺延）",
     },
@@ -143,8 +152,8 @@ config = {
         "calculate_pc_exe_path": calculate_pc_exe_path,
         # 关闭 StartController 直起 PetitPlanet.exe，交由 LauncherTask 按渠道通过启动器合法拉起
         "start_exe": False,
-        # 非 ChildSession 走 PPInteraction 无感后台；ChildSession 内自动切 Pynput 置顶
-        "interaction": [PPInteraction],
+        # 框架只在应用声明可用时选择 Pynput。宿主控 ChildSession 由框架配对远程代理。
+        "interaction": _windows_interaction(),
         # WGC 后台被遮挡可稳定截满 16:9 画面，失败时回退 BitBlt_RenderFull
         "capture_method": ["WGC", "BitBlt_RenderFull"],
         "check_hdr": False,

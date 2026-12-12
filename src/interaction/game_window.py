@@ -1,0 +1,48 @@
+"""绑定游戏窗口的关闭请求与进程身份校验。"""
+
+from __future__ import annotations
+
+import re
+
+import psutil
+import pywintypes
+import win32con
+import win32gui
+import win32process
+
+from src.core.game_locator import GAME_EXE_NAME
+from src.interaction.window import post_window_message
+
+GAME_TITLE = re.compile(r"\s*(?:Petit\s*Planet|星布谷地)\s*", re.IGNORECASE)
+
+
+def request_game_close(hwnd: int, window_class: str) -> psutil.Process | None:
+    """只向已验证的游戏主窗口发送 WM_CLOSE，保存进程创建时间以防 PID 复用。"""
+    try:
+        if not win32gui.IsWindow(hwnd) or win32gui.GetClassName(hwnd) != window_class:
+            return None
+        if not GAME_TITLE.fullmatch(win32gui.GetWindowText(hwnd)):
+            return None
+        _, pid = win32process.GetWindowThreadProcessId(hwnd)
+        process = psutil.Process(pid)
+        if process.name().casefold() != GAME_EXE_NAME.casefold():
+            return None
+        if win32process.GetWindowThreadProcessId(hwnd)[1] != pid or not process.is_running():
+            return None
+        if not post_window_message(hwnd, win32con.WM_CLOSE):
+            return None
+        return process
+    except (pywintypes.error, psutil.Error) as exc:
+        raise RuntimeError("无法校验游戏窗口及所属进程，请检查连接和权限") from exc
+
+
+def terminate_game(process: psutil.Process) -> bool:
+    """使用原进程对象的身份检查，禁止超时后按 PID 重新打开其他进程。"""
+    try:
+        if process.is_running():
+            process.terminate()
+        return True
+    except psutil.NoSuchProcess:
+        return True
+    except psutil.AccessDenied:
+        return False

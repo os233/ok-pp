@@ -40,7 +40,7 @@ ok-pp 是面向 HoYoverse《星布谷地》（Petit Planet）**国际服**的 Wi
 | --- | --- |
 | 第一次运行 ok-pp | [快速开始](#快速开始) → [使用手册](#使用手册) |
 | 查看当前能做什么 | [已实现功能](#已实现功能) |
-| 了解后台运行与 `ChildSession` | [完全后台运行与 ChildSession 架构指南](docs/background-and-child-session.md) |
+| 了解后台运行与 `ChildSession` | [后台识别、前台输入与 ChildSession 指南](docs/background-and-child-session.md) |
 | 了解模块分层 | [系统架构设计](docs/architecture.md) |
 | 使用 MCP / AI 协作开发 | [AI 自动化与开发闭环指南](docs/ai-automation.md) |
 | 从源码开发或新增任务 | [贡献指南](CONTRIBUTING.md) → [AGENTS.md](AGENTS.md) |
@@ -59,7 +59,7 @@ ok-pp 是面向 HoYoverse《星布谷地》（Petit Planet）**国际服**的 Wi
 | 界面 | 「快捷辅助」页签、「渔获日报 / 累计总览」页签 | 已实现，支持本地统计导出 |
 | 开发者工具 | `main_debug.py` 调试入口、`start_mcp.py` 无头 MCP、无头任务命令 | 已实现 |
 
-实机状态来自[阶段验收记录](docs/records/README.md)，只覆盖记录中的具体场景，不能代表所有任务与三种模式均已通过。普通桌面模式存在动作期间的临时借焦，详见[后台回归记录](docs/records/desktop-background-validation-2026-12-09.md)。
+实机状态来自[阶段验收记录](docs/records/README.md)，只覆盖记录中的具体场景，不能代表所有任务与三种模式均已通过。普通桌面默认后台执行，依赖原始输入的动作按需置前；当前契约见[后台与 ChildSession 架构](docs/background-and-child-session.md)。
 
 常驻辅助分为三组：
 
@@ -90,7 +90,8 @@ ok-pp 是面向 HoYoverse《星布谷地》（Petit Planet）**国际服**的 Wi
    .\.venv\Scripts\python.exe main.py
    ```
 
-4. 在 ok-script 的连接面板选择已打开的 `PetitPlanet` 游戏窗口；确认画面正常后，回到任务页勾选任务并点击开始。
+4. 打开「快捷辅助」，先看顶部的运行模式和连接状态。普通桌面保持默认设置即可。要隔离宿主键鼠，先在 Child Session 页连接子会话，再选择 `ChildSession` 捕获。
+5. 在「任务」页选择任务并开始。游戏未绑定时会先尝试连接或启动。若自动识别选错渠道，在「启动方式」中手动选择 Google Play 或官方启动器。已有游戏窗口请保持非最小化。
 
 ## 使用手册
 
@@ -101,31 +102,37 @@ ok-pp 是面向 HoYoverse《星布谷地》（Petit Planet）**国际服**的 Wi
 | `main.py` | 终端用户 GUI，MCP 默认关闭 |
 | `main_debug.py` | 调试 GUI，输出详细日志 |
 | `start_mcp.py` | 开发者 / AI Agent 无头 MCP 服务 |
-| `python -m ok run_task <Task> --config src.config:config -e` | 无头运行单个任务，兼容 `ok-manager` 队列 |
+| `python -m ok run_task <Task> --config src.config:config` | 无头运行单个任务，兼容 `ok-manager` 队列 |
 
 ### 任务与页签
 
 1. 在「任务」页选择需要的任务。游戏未绑定时会自动执行启动与绑定；已绑定时直接运行所选任务。新启动游戏后的自动进游由「启动后自动进入游戏」设置控制。
-2. 在「快捷辅助」页签集中启停 11 项常驻辅助，或一键启动日常、钓鱼、做菜与寻路。
+2. 「快捷辅助」显示待命、等待启动、排队中、运行中和已暂停。等待或排队时可以取消，运行中可以停止。常驻辅助需要勾选子项、打开总开关并启动执行器。关闭总开关会保留勾选。
 3. 在「渔获日报」页签查看当日渔获、累计统计与鱼种排行，可导出 JSON；台账仅保存在本机。
 4. 若修改过游戏内快捷键，请在全局设置「游戏按键」中同步修改；改过键位而不更新配置会导致任务按键无效。
 
 常用任务类名：`LauncherTask`、`DailyTask`、`FishingTask`、`CoastalFishingTask`、`BazaarBridgeFishingTask`、`AutoCookTask`、`AutoNavigateTask`、`CloseGameTask`。
 
 ```powershell
-.\.venv\Scripts\python.exe -m ok run_task DailyTask --config src.config:config -e
+.\.venv\Scripts\python.exe -m ok run_task DailyTask --config src.config:config
 ```
+
+框架参数 `-e` 会在单次任务正常完成后尝试**关闭游戏和应用**。只想运行一次任务时，按上例省略它。单独运行「关闭游戏」不会先启动游戏。新配置默认仅正常关闭，旧版保存的超时强退仍会生效，强退可能中断保存。宿主控制子会话时只发送正常关闭请求。
 
 ### 后台模式
 
-- **宿主控 `ChildSession`**：由宿主脚本隔离运行，抓图与输入经子会话代理转发；需 Windows 专业版 / 企业版 / 教育版等支持环境。
-- **`ChildSession` 内部运行**：由 `ok-manager` 等调度器放入子会话时，框架自动切换为 `WGC` + `PynputInteraction`。
-- **普通桌面后台**：使用 `WGC` 后台抓图与 `PPInteraction` 输入礼让；游戏窗口需保持非最小化。连续键盘或视角操作会临时借焦并在动作结束后归还，不是全程零切焦。
+| 使用场景 | 选择方式 | 键鼠和焦点 |
+| --- | --- | --- |
+| 普通桌面 | 默认 WGC，失败时回退 BitBlt | 可遮挡游戏。界面点击可能短暂借用光标，部分快捷键、移动和转视角会临时置前。自动寻路全程使用前台 |
+| 宿主控制子会话 | 在支持的 Windows 版本连接 Child Session，选择 `ChildSession` 捕获 | 子会话代理负责截图与输入。断连时先重连，宿主不代发输入 |
+| 子会话内运行 | 由 `ok-manager` 等在子会话中直接启动脚本 | 在该会话内使用 WGC 和 Pynput，自动禁用嵌套会话 |
+
+「已连接」表示已绑定设备和窗口。画面能否刷新、游戏是否接受输入，需要看实际画面变化。切换模式前先停止当前任务，避免长按途中更换设备。
 
 ### 常见问题
 
 - **识别不到游戏窗口**：确认游戏已启动、以 16:9 窗口模式运行且未最小化；管理员权限需与游戏一致。
-- **后台按键无效果**：普通桌面模式的连续输入依赖借焦；需要更强隔离时请使用 `ChildSession`。
+- **后台按键无效果**：部分 Unity 快捷键没有可靠的后台窗口消息路径，会由 `PPInteraction` 自动置前执行；需要完全隔离宿主焦点时请使用 `ChildSession`。
 - **画面识别异常**：建议使用默认亮度与游戏内滤镜，关闭帧率叠加层，并确认界面语言为简体中文。
 - **游戏路径**：由 `src/core/game_locator.py` 自动发现，不需要在 README 或配置中填写本机路径。
 
@@ -151,7 +158,7 @@ ok-pp 是面向 HoYoverse《星布谷地》（Petit Planet）**国际服**的 Wi
 | --- | --- |
 | 生活工作台 | 农作物堆肥、花朵杂交、料理食谱离线查询 |
 | 钓鱼扩展 | 更多岸线与鱼种、长时间巡逻稳定性回归 |
-| 后台交互 | 减少普通桌面模式的临时借焦，完善纯后台键盘与视角 |
+| 后台交互 | 扩大可后台执行的游戏动作范围，减少普通桌面模式必须置前的场景 |
 | 适配与本地化 | 英文 / 繁体中文界面，更多国际服显示环境 |
 | 发行与文档 | 稳定版安装包、自动更新与独立文档站 |
 
@@ -180,7 +187,9 @@ ok-pp 是面向 HoYoverse《星布谷地》（Petit Planet）**国际服**的 Wi
 - [OnnxOCR](https://github.com/ok-oldking/OnnxOCR) —— 中文 OCR，基于 OpenVINO。
 - [PyQt-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets) —— 界面组件。
 - [PyAppify](https://github.com/ok-oldking/pyappify) —— 打包与更新。
-- [MaaPetit](https://github.com/architect9331/MaaPetit) —— 同游戏功能范围与术语参考。
+- [MaaPetit](https://github.com/architect9331/MaaPetit) 提供了抛竿后观察状态变化的思路。
+- [better-petit-planet](https://github.com/Sonder9999/better-petit-planet) 提供了根据提示消失与重现控制连续拾取的思路。
+- [XXB 项目说明](https://github.com/mywen35-beep/XXB) 用于对照钓鱼场景与统计功能。[ok-ef](https://github.com/AliceJump/ok-end-field) 用于参考启动器与任务分层。
 - [ok-ww](https://github.com/ok-oldking/ok-wuthering-waves) / [ok-nte](https://github.com/BnanZ0/ok-nte) —— 使用文档写法参考。
 
 ## 许可证

@@ -32,6 +32,7 @@ import time as wall_time
 from collections import Counter
 
 import numpy as np
+from ok import TaskDisabledException
 
 from src.core.fishing_stats import FishingSessionTracker
 from src.navigation.beacon_nav import is_in_bazaar
@@ -42,6 +43,7 @@ from src.runtime.pp_runtime import PPInputAdapter as ForegroundInput
 from src.runtime.pp_runtime import PPRuntime as Runtime
 from src.runtime.task_clock import task_time
 from src.tasks.ClaimTasks import _is_main_hud
+from src.tasks.fishing_cast import observe_cast
 from src.vision.coastal_ai import analyze_pier_obstacle
 from src.vision.coastal_vision import (
     COAST_RED_LINE_ROI,
@@ -55,6 +57,7 @@ from src.vision.coastal_vision import (
     analyze_coastline,
     analyze_rock_obstacle,
     coastal_forward_progress,
+    coastal_forward_translation,
     coastal_scene_motion,
     detect_fish_shadows,
     detect_ocean_side,
@@ -75,7 +78,6 @@ from src.vision.fishing_vision import (
     CENTER_TOAST_ROI,
     MAX_EAT_ATTEMPTS,
     NO_STAMINA_KEYWORDS,
-    REJECT_CAST_KEYWORDS,
     BiteHit,
     FishingVision,
     detect_incoming_call_popup,
@@ -128,6 +130,68 @@ def _cancel_fish_cooldown_s(cancel_reason: str | None) -> float:
 _VK_LSHIFT = "lshift"
 _LSHIFT_BINDING = Binding("key", _VK_LSHIFT)
 _SMOOTH_TURN_BACKOFF_S = 0.48
+# 逆光/低纹理滩面会让相位相关置信度跌到 0.05 以下，但守行探路走完 0.48s 后纵向位移仍应远超
+# 卡阻抖动（实测 60~130px），横向滑步则几乎只产生横向位移；用该门槛兜住“低置信度但确有前进”。
+_ROCK_PROBE_MIN_FORWARD_PX = 20.0
+# 残余转镜会让纵向位移随横坐标线性变化，横滑只产生横向位移；低纹理下仅凭“纵向位移很大”
+# 会把转镜或滑步误判成前行，因此再用横向位移、多窗纵向位移极差与干岸运动量做刚性平移校验。
+_ROCK_PROBE_MAX_LATERAL_PX = 8.0
+_ROCK_PROBE_MAX_LATERAL_RATIO = 0.15
+_ROCK_PROBE_MAX_SPLIT_GAP_PX = 8.0
+_ROCK_PROBE_MIN_SCENE_MOTION = 1.0
+# 瞬时丢帧/断连的重试预算：先停住前进键再抓新画面，耗尽后按终态失败收尾。
+_CAPTURE_RETRY_ATTEMPTS = 8
+_CAPTURE_RETRY_INTERVAL_S = 0.25
+
+
+def _rigid_forward_progress(
+    dy_px: float,
+    dx_px: float,
+    split_gap_px: float,
+    scene_motion: float,
+) -> bool:
+    """低纹理下判断短探是否构成“整体前行”。
+
+    残余转镜使纵向位移随横坐标线性变化（`split_gap_px` 大），横滑几乎不产生纵向位移，
+    浪花/浅水动画只改变水面而干岸景物不动（`scene_motion` 小）；三者都不能作为通行证据。
+    """
+    lateral_tol = max(_ROCK_PROBE_MAX_LATERAL_PX, _ROCK_PROBE_MAX_LATERAL_RATIO * float(dy_px))
+    return bool(
+        float(dy_px) >= _ROCK_PROBE_MIN_FORWARD_PX
+        and abs(float(dx_px)) <= lateral_tol
+        and float(split_gap_px) <= _ROCK_PROBE_MAX_SPLIT_GAP_PX
+        and float(scene_motion) >= _ROCK_PROBE_MIN_SCENE_MOTION
+    )
+
+
+def _forward_probe_evidence(
+    before: np.ndarray,
+    after: np.ndarray,
+    *,
+    ocean_side: str,
+    ocean_mask: np.ndarray | None = None,
+) -> tuple[bool, float, float, str]:
+    """返回 `(是否可信前行, 配准置信度, 前向位移, 刚性核验说明)`。"""
+    response, forward_px = coastal_forward_progress(before, after, ocean_side=ocean_side)
+    if response >= 0.40 and forward_px > 1.0:
+        return True, response, forward_px, ""
+    if response < 0.40:
+        # 转镜残余会破坏窄条纯平移假设；复用分散岸景地标剔除旋转，不能把低响应等同于卡住。
+        matched, _, dy_px, _dx_px, _angle_deg = match_shore_progress(
+            extract_shore_features(before, ocean_mask=ocean_mask),
+            extract_shore_features(after),
+        )
+        if matched and dy_px > 1.0:
+            return True, response, forward_px, ""
+    # 低纹理岸景下地标也常匹配失败；仅凭“纵向位移很大”会把残余转镜或横滑当成前行，
+    # 因此再要求刚性平移证据：横向位移小、多个横向窗口纵向位移一致、干岸景物确有运动。
+    _resp, rigid_dy, rigid_dx, split_gap = coastal_forward_translation(before, after, ocean_side=ocean_side)
+    scene_motion = coastal_scene_motion(before, after, ocean_side=ocean_side, ocean_mask=ocean_mask)
+    rigid_note = (
+        f"平移核验 {rigid_dy:+.1f}px/横移 {rigid_dx:+.1f}px/多窗极差 {split_gap:.1f}px/"
+        f"干岸运动 {scene_motion:.1f}"
+    )
+    return _rigid_forward_progress(rigid_dy, rigid_dx, split_gap, scene_motion), response, forward_px, rigid_note
 
 
 def _next_quick_stall_streak(
@@ -503,6 +567,11 @@ class _PatrolSprintSync:
 class CoastalFishingEngine:
     """Autonomous top-down coastal patrol fishing loop for 《星布谷地》."""
 
+    # 最近一次执行的停止原因与底层故障标记，供任务层展示状态、供内部判断是否需要重试或收尾。
+    last_stop_reason: str = ""
+    _capture_lost: bool = False
+    _input_rejected: bool = False
+
     @staticmethod
     def _is_zero_hunger(food_vision: FoodVision, frame) -> bool:
         if not food_vision.ready:
@@ -770,33 +839,12 @@ class CoastalFishingEngine:
         self._last_catch_radiant = False
         self._last_catch_new = False
         # 1. Confirm cast entered fishing state (bottom-right Tab disappears).
-        cast_confirm_deadline = task_time.monotonic() + 2.2
-        cast_confirmed = not vision.tool_tab_ready
-        exhausted_toast = False
-        check_frame = runtime.capture()
-        while task_time.monotonic() < cast_confirm_deadline and not runtime.stopped:
-            runtime.sleep(0.12)
-            check_frame = runtime.capture()
-            if vision.tool_tab_ready and not vision.is_tool_visible(check_frame):
-                if runtime.find_text(NO_STAMINA_KEYWORDS, roi=CENTER_TOAST_ROI, frame=check_frame) is not None:
-                    exhausted_toast = True
-                else:
-                    cast_confirmed = True
-                break
+        cast_state, check_frame = observe_cast(runtime, vision)
+        if cast_state in ("stopped", "stamina"):
+            return cast_state, check_frame
 
-        if runtime.stopped:
-            return ("stopped", None)
-
-        if not exhausted_toast and not cast_confirmed:
-            check_frame = runtime.capture()
-            if runtime.find_text(NO_STAMINA_KEYWORDS, roi=CENTER_TOAST_ROI, frame=check_frame) is not None:
-                exhausted_toast = True
-
-        if exhausted_toast:
-            return ("stamina", check_frame)
-
-        if not cast_confirmed:
-            if runtime.find_text(REJECT_CAST_KEYWORDS, roi=CENTER_TOAST_ROI, frame=check_frame) is not None:
+        if cast_state in ("rejected", "unconfirmed"):
+            if cast_state == "rejected":
                 runtime.log("本次抛竿提示距离水面过远，恢复巡逻。", detail=True)
             else:
                 runtime.log(f"第 {cast_idx} 次抛竿未确认入水，恢复巡逻。", detail=True)
@@ -1014,7 +1062,40 @@ class CoastalFishingEngine:
             runtime.sleep(0.06)
 
     @staticmethod
+    def _is_usable_frame(frame: np.ndarray | None) -> bool:
+        """判断画面是否可用于视觉判断：非空、三通道且非全黑。"""
+        return (
+            frame is not None
+            and getattr(frame, "ndim", 0) == 3
+            and getattr(frame, "size", 0) > 0
+            and int(frame.max()) > 0
+        )
+
+    def _capture_bounded(self, runtime: Runtime, *, on_first_failure=None) -> np.ndarray | None:
+        """丢失画面时的暂停感知有界重试，返回 `None` 表示重试耗尽并已记录诊断。
+
+        `on_first_failure` 在首次失败后立即回调，供调用方先松开前进等危险输入再等待新画面。
+        """
+        self._capture_lost = False
+        for attempt in range(_CAPTURE_RETRY_ATTEMPTS):
+            if runtime.stopped:
+                return None
+            try:
+                frame = runtime.capture()
+            except RuntimeError:
+                frame = None
+            if self._is_usable_frame(frame):
+                return frame
+            if attempt == 0 and on_first_failure is not None:
+                on_first_failure()
+            if attempt + 1 >= _CAPTURE_RETRY_ATTEMPTS:
+                break
+            runtime.sleep(_CAPTURE_RETRY_INTERVAL_S)
+        self._capture_lost = True
+        return None
+
     def _walk_guarded(
+        self,
         runtime: Runtime,
         adapter: ForegroundInput,
         key_names: tuple[str, ...],
@@ -1033,19 +1114,32 @@ class CoastalFishingEngine:
     ) -> str:
         """Hold movement keys up to `max_duration_s`, aborting early on obstacle stall or ocean boundary.
 
-        Returns `"stopped" | "ocean" | "ocean_lost" | "stalled" | "done"`.
+        Returns `"stopped" | "ocean" | "ocean_lost" | "stalled" | "no_binding" | "capture_lost" | "done"`.
+        `done` 表示探路流程按时走完（并非通行证明），其余状态均须由调用方按失败处理。
         """
         bindings = [b for name in key_names if (b := adapter.bindings.get(name)) is not None]
         if not bindings:
-            return "done"
+            # 没有可用键位时不能返回 `done`，否则会把“原地未动”当成探路完成。
+            runtime.log(f"缺少{key_names}键位配置，本次探路未执行。", detail=True)
+            return "no_binding"
         max_steps = max(1, round(max_duration_s / max(0.05, step_s)))
-        prev_f = runtime.capture()
+        prev_f = self._capture_bounded(runtime)
+        if prev_f is None:
+            return "capture_lost"
         stall_ticks = 0
         pressed = []
         t0 = task_time.monotonic()
+
+        def _recapture_while_stopped() -> np.ndarray | None:
+            """丢帧时先松开全部移动键，再复用统一的有界抓帧重试。"""
+            for held in pressed:
+                adapter._up(held)
+            return self._capture_bounded(runtime)
+
         try:
             for b in bindings:
                 if not adapter._down(b):
+                    self._input_rejected = True
                     return "stopped"
                 pressed.append(b)
             for step_i in range(max_steps):
@@ -1054,7 +1148,23 @@ class CoastalFishingEngine:
                 runtime.sleep(step_s)
                 if runtime.stopped:
                     return "stopped"
-                cur_f = runtime.capture()
+                try:
+                    cur_f = runtime.capture()
+                except RuntimeError:
+                    cur_f = None
+                if not self._is_usable_frame(cur_f):
+                    cur_f = _recapture_while_stopped()
+                    if cur_f is None:
+                        self._capture_lost = True
+                        return "capture_lost"
+                    for b in pressed:
+                        if not adapter._down(b):
+                            self._input_rejected = True
+                            return "stopped"
+                    # 丢失期间没有可靠位移样本，以恢复帧重建基线，避免把跨丢帧位移误当单拍卡阻。
+                    prev_f = cur_f
+                    stall_ticks = 0
+                    continue
                 oc = None
                 if stop_on_ocean or stop_on_front_ocean or stop_on_shore_lane:
                     oc, pier_m = segment_coastal_scene(cur_f, tracker=tracker)
@@ -1247,7 +1357,7 @@ class CoastalFishingEngine:
                 tracker=tracker,
                 stop_on_ocean=True,
             )
-            if walk_res == "stopped" or runtime.stopped:
+            if walk_res in ("stopped", "capture_lost", "no_binding") or runtime.stopped:
                 return (None, False)
             if walk_res == "ocean":
                 self._pitch_to_top_down(runtime, adapter, steps=3, dy_step=160)
@@ -1536,10 +1646,17 @@ class CoastalFishingEngine:
         net_yaw_dx = 0
         passage_proved = False
         reason = "未获得连续稳定岸线"
+        probe = "未探路"
+        response = 0.0
+        forward_px = 0.0
+        frame: np.ndarray | None = None
         for attempt, _ in enumerate(runtime.task.loop(time_out=1.4, yield_frame=False, raise_if_time_out=False)):
             if runtime.stopped:
                 return False, net_yaw_dx
-            frame = runtime.capture()
+            frame = self._capture_bounded(runtime)
+            if frame is None:
+                reason = "复核期间无法获取有效游戏画面"
+                break
             ocean, pier = segment_coastal_scene(frame, tracker=tracker)
             steer_ocean = extend_ocean_with_surf(frame, ocean, pier_mask=pier)
             coast = analyze_coastline(
@@ -1579,18 +1696,22 @@ class CoastalFishingEngine:
                 if probe != "done":
                     reason = f"反向探路受阻（{probe}）"
                     break
-                after_probe = runtime.capture()
-                response, forward_px = coastal_forward_progress(frame, after_probe, ocean_side=target_side)
-                progress_proved = response >= 0.40 and forward_px > 1.0
-                if response < 0.40:
-                    # 转镜残余会破坏窄条纯平移假设；复用分散岸景地标剔除旋转，不能把低响应等同于卡住。
-                    matched, _, dy_px, _dx_px, _angle_deg = match_shore_progress(
-                        extract_shore_features(frame, ocean_mask=ocean),
-                        extract_shore_features(after_probe),
+                after_probe = self._capture_bounded(runtime)
+                if after_probe is None:
+                    reason = "探路后无法获取有效游戏画面"
+                    break
+                progress_proved, response, forward_px, rigid_note = _forward_probe_evidence(
+                    frame, after_probe, ocean_side=target_side, ocean_mask=ocean
+                )
+                if not progress_proved and rigid_note:
+                    runtime.log(
+                        f"低纹理岸景置信度仅 {response:.2f}，刚性平移核验未通过（{rigid_note}）。",
+                        detail=True,
                     )
-                    progress_proved = matched and dy_px > 1.0
                 if not progress_proved:
-                    reason = f"反向探路无可信前进（置信度 {response:.2f}，前向 {forward_px:+.1f}px）"
+                    reason = (
+                        f"反向探路无可信前进（置信度 {response:.2f}，前向 {forward_px:+.1f}px，{rigid_note}）"
+                    )
                     break
                 passage_proved = True
                 stable_frames = 0
@@ -1613,7 +1734,11 @@ class CoastalFishingEngine:
                             adjustments += 1
                             passage_proved = False
             runtime.sleep(0.08)
-        runtime.log(f"石礁掉头复核未稳定：{reason}。", detail=True)
+        runtime.log(
+            f"石礁掉头复核未稳定：{reason}；海侧={target_side}，探路={probe}，"
+            f"冲刺={_safe_is_sprinting(frame)}，累计修正 {net_yaw_dx:+d} dx。",
+            detail=True,
+        )
         return False, net_yaw_dx
 
     def _try_smooth_turn_with_streak(
@@ -1755,13 +1880,19 @@ class CoastalFishingEngine:
 
         held_set: set = set()
 
-        def _set_keys(want: set) -> None:
+        def _set_keys(want: set) -> bool:
+            ok = True
             for b in list(held_set - want):
                 adapter._up(b)
                 held_set.remove(b)
             for b in list(want - held_set):
-                adapter._down(b)
+                if not adapter._down(b):
+                    ok = False
+                    continue
                 held_set.add(b)
+            if not ok:
+                self._input_rejected = True
+            return ok
 
         # 1. Continuous pier-watching glide: clear ramp tip and walk right past the pier.
         stalled = False
@@ -1776,7 +1907,10 @@ class CoastalFishingEngine:
 
         try:
             while not runtime.stopped:
-                cur_f = runtime.capture()
+                cur_f = self._capture_bounded(runtime, on_first_failure=lambda: _set_keys(set()))
+                if cur_f is None:
+                    stalled = True
+                    break
                 now_t = task_time.monotonic()
                 dt = max(0.0, now_t - t_last)
                 t_last = now_t
@@ -1835,7 +1969,10 @@ class CoastalFishingEngine:
                         # Horizontally clear of the ramp tip -> walk straight past the pier!
                         want = {fwd_b}
 
-                _set_keys(want)
+                if not _set_keys(want):
+                    # 输入被拒绝时继续按旧意图推键只会盲目直冲，立即停手交给掉头兜底。
+                    stalled = True
+                    break
 
                 if mot < 1.3 and (now_t - t_start) >= 0.25:
                     stall_ticks += 1
@@ -1868,12 +2005,13 @@ class CoastalFishingEngine:
 
             # 2. Smooth diagonal return (`forward + seaward`) back onto the normal shoreline lane
             #    right past the pier, guarding against ever clipping the pier or walking into water.
-            reacquired = False
             ret_stall = 0
             ret_budget_s = max(3.0, min(4.5, inland_moved_s + 1.2))
             t_ret = task_time.monotonic()
             while not runtime.stopped:
-                cur_f = runtime.capture()
+                cur_f = self._capture_bounded(runtime, on_first_failure=lambda: _set_keys(set()))
+                if cur_f is None:
+                    break
                 now_t = task_time.monotonic()
                 oc_c, pr_c = segment_coastal_scene(cur_f, tracker=tracker)
                 coast_c = analyze_coastline(
@@ -1897,7 +2035,6 @@ class CoastalFishingEngine:
                     (coast_c.ocean_ratio >= 0.14 and on_lane)
                     or coast_c.front_ocean_ratio >= 0.28
                 ) and not p_st.blocking_center:
-                    reacquired = True
                     break
 
                 # If pier is still somehow close ahead on the seaward side, hold pure forward first.
@@ -1907,12 +2044,14 @@ class CoastalFishingEngine:
                     and p_st.pier_top_y < player_feet_y
                     and p_st.blocking_center
                 )
-                if pier_still_blocking:
-                    _set_keys({fwd_b})
-                elif coast_c.ocean_ratio < 0.05:
-                    _set_keys({seaward_b})
-                else:
-                    _set_keys({fwd_b, seaward_b})
+                want = (
+                    {fwd_b}
+                    if pier_still_blocking
+                    else ({seaward_b} if coast_c.ocean_ratio < 0.05 else {fwd_b, seaward_b})
+                )
+                if not _set_keys(want):
+                    ret_stall = 6
+                    break
 
                 if mot < 1.3 and (now_t - t_ret) >= 0.25:
                     ret_stall += 1
@@ -1930,7 +2069,9 @@ class CoastalFishingEngine:
         if runtime.stopped:
             return False
 
-        final_f = runtime.capture()
+        final_f = self._capture_bounded(runtime)
+        if final_f is None:
+            return False
         final_oc, _ = segment_coastal_scene(final_f, tracker=tracker)
         final_coast = analyze_coastline(
             final_f,
@@ -1938,7 +2079,22 @@ class CoastalFishingEngine:
             desired_offset_px=desired_offset_px,
             ocean_mask=final_oc,
         )
-        return reacquired or final_coast.ocean_ratio >= 0.10
+        # 仅“走完绕行流程”不能算清障：必须用停车后的新画面确认已回到同向海岸线。
+        final_on_lane = (
+            final_coast.ocean_ratio >= 0.14
+            and final_coast.steer_err_x is not None
+            and (
+                (ocean_side == "left" and final_coast.steer_err_x >= -85.0)
+                or (ocean_side == "right" and final_coast.steer_err_x <= 85.0)
+            )
+        )
+        if not final_on_lane:
+            runtime.log(
+                f"码头绕行后新画面尚未回到同向海岸线（海比 {final_coast.ocean_ratio * 100:.0f}%，"
+                f"误差 {final_coast.steer_err_x}），回退为安全掉头。",
+                detail=True,
+            )
+        return final_on_lane
 
     def _turn_around(
         self,
@@ -2072,6 +2228,10 @@ class CoastalFishingEngine:
                 runtime.move_camera(-turn_sign * step_dx, 0)
                 runtime.sleep(0.075)
             min_steps = 1
+
+        if self._capture_lost or runtime.stopped:
+            # 解困阶段已丢失画面：继续盲转只会背离岸线，直接交回上层做有界重试/收尾。
+            return new_side
 
         best_step: int | None = None
         best_score = float("inf")
@@ -2220,7 +2380,7 @@ class CoastalFishingEngine:
         desired_offset_px: float,
         tracker: CoastalAdaptiveTracker | None = None,
         max_duration_s: float = 2.8,
-    ) -> None:
+    ) -> bool:
         """Glide diagonally back toward the shoreline after clearing a deep concave cove or wide obstacle.
 
         Uses zero camera rotation (like pier bypass phase 2) so the character smoothly rejoins
@@ -2228,37 +2388,51 @@ class CoastalFishingEngine:
         ocean temporarily left view after a deep inland bypass, steps pure seaward to re-acquire
         the coast instead of aborting inland. If the seaward diagonal grazes the upper lip and
         stalls, releases seaward and glides pure forward briefly to finish clearing it.
+
+        Returns whether a fresh frame confirms the normal shoreline lane was re-acquired; callers
+        must not report a bypass as cleared on an unconfirmed return.
         """
         bindings = getattr(adapter, "bindings", None)
         if not bindings:
-            return
+            return False
         fwd_b = bindings.get("forward")
         seaward_key = "left" if ocean_side == "left" else "right"
         seaward_b = bindings.get(seaward_key)
         if fwd_b is None or seaward_b is None:
-            return
+            return False
 
         held: set = set()
 
-        def _set_keys(want: set) -> None:
+        def _set_keys(want: set) -> bool:
+            ok = True
             for b in list(held - want):
                 adapter._up(b)
                 held.remove(b)
             for b in list(want - held):
-                adapter._down(b)
+                if not adapter._down(b):
+                    ok = False
+                    continue
                 held.add(b)
+            if not ok:
+                self._input_rejected = True
+            return ok
 
-        prev_f = runtime.capture()
+        prev_f = self._capture_bounded(runtime)
+        if prev_f is None:
+            return False
         stall_ticks = 0
         grazed_lip = False
         t0 = task_time.monotonic()
         try:
-            _set_keys({fwd_b, seaward_b})
+            if not _set_keys({fwd_b, seaward_b}):
+                return False
             while not runtime.stopped:
                 runtime.sleep(0.10)
                 if runtime.stopped:
-                    return
-                cur_f = runtime.capture()
+                    return False
+                cur_f = self._capture_bounded(runtime, on_first_failure=lambda: _set_keys(set()))
+                if cur_f is None:
+                    return False
                 oc_c, pr_c = segment_coastal_scene(cur_f, tracker=tracker)
                 steer_oc = extend_ocean_with_surf(cur_f, oc_c, pier_mask=pr_c)
                 coast_c = analyze_coastline(
@@ -2277,10 +2451,14 @@ class CoastalFishingEngine:
                         or (ocean_side == "right" and coast_c.steer_err_x <= 85.0)
                     )
                 )
-                if (coast_c.ocean_ratio >= 0.14 and on_lane) or coast_c.front_ocean_ratio >= 0.28:
+                if coast_c.ocean_ratio >= 0.14 and on_lane:
+                    break
+                if coast_c.front_ocean_ratio >= 0.28:
+                    # 面向开阔深海只说明可能已压到水线，不能据此认定重新贴岸。
                     break
 
-                _set_keys({seaward_b} if coast_c.ocean_ratio < 0.05 else {fwd_b, seaward_b})
+                if not _set_keys({seaward_b} if coast_c.ocean_ratio < 0.05 else {fwd_b, seaward_b}):
+                    return False
 
                 elapsed = task_time.monotonic() - t0
                 if elapsed >= 0.25 and mot < 1.25:
@@ -2314,6 +2492,36 @@ class CoastalFishingEngine:
                 step_s=0.10,
                 stall_confirm_ticks=3,
             )
+
+        if runtime.stopped:
+            return False
+        # 绕行/回贴后的新画面是唯一可信证据：不能用“走完预定时间”代替重新贴岸。
+        final_f = self._capture_bounded(runtime)
+        if final_f is None:
+            return False
+        final_oc, final_pr = segment_coastal_scene(final_f, tracker=tracker)
+        final_steer = extend_ocean_with_surf(final_f, final_oc, pier_mask=final_pr)
+        final_coast = analyze_coastline(
+            final_f,
+            ocean_side,
+            desired_offset_px=desired_offset_px,
+            ocean_mask=final_steer,
+        )
+        on_final_lane = (
+            final_coast.ocean_ratio >= 0.14
+            and final_coast.steer_err_x is not None
+            and (
+                (ocean_side == "left" and final_coast.steer_err_x >= -85.0)
+                or (ocean_side == "right" and final_coast.steer_err_x <= 85.0)
+            )
+        )
+        if not on_final_lane:
+            runtime.log(
+                f"绕行后新画面尚未重新贴回原海岸线（海比 {final_coast.ocean_ratio * 100:.0f}%，"
+                f"误差 {final_coast.steer_err_x}），交由掉头/绕行兜底复核。",
+                detail=True,
+            )
+        return on_final_lane
 
     def _try_inland_edge_nudge(
         self,
@@ -2350,7 +2558,8 @@ class CoastalFishingEngine:
         inland_walked_s = 0.0
 
         def _abort_and_recover(reason: str) -> int:
-            del reason
+            if not runtime.stopped:
+                runtime.log(f"内陆分层绕行中止（{reason}），退回海岸线交由掉头兜底。", detail=True)
             if runtime.stopped:
                 return 0
             if applied_yaw != 0:
@@ -2508,7 +2717,7 @@ class CoastalFishingEngine:
                             need_seaward_return = True
                 if need_seaward_return:
                     if stage_idx >= 1:
-                        self._return_seaward_after_bypass(
+                        returned = self._return_seaward_after_bypass(
                             runtime,
                             adapter,
                             ocean_side,
@@ -2516,7 +2725,7 @@ class CoastalFishingEngine:
                             tracker=tracker,
                         )
                     else:
-                        self._return_seaward_after_bypass(
+                        returned = self._return_seaward_after_bypass(
                             runtime,
                             adapter,
                             ocean_side,
@@ -2526,6 +2735,9 @@ class CoastalFishingEngine:
                         )
                     if runtime.stopped:
                         return 0
+                    if not returned:
+                        # 回贴岸线未由新画面确认：不能把“走完绕行”当成“已清障”。
+                        return _abort_and_recover("seaward_return_unconfirmed")
                 return stage_idx + 1
             if inland_blocked_deep:
                 return _abort_and_recover("stalled")
@@ -2623,6 +2835,7 @@ class CoastalFishingEngine:
         food_vision = FoodVision()
         sampler = CoastalSampleCollector()
         adapter = runtime._foreground_input()
+        self.last_stop_reason = ""
         patrol_only = bool(params.get("patrol_only", False))
         patrol_profile = _normalize_patrol_profile(params.get("patrol_profile", "contour_2d"))
         use_contour_2d = patrol_profile in ("contour_2d", "contour_2d_walk")
@@ -2640,9 +2853,11 @@ class CoastalFishingEngine:
 
         if not patrol_only:
             if not fishing_vision.bite_ready:
+                self.last_stop_reason = "缺少咬钩图标模板"
                 runtime.log("缺少咬钩图标模板 resource/image/fishing/bite_icon.png，无法启动海岸巡逻钓鱼。")
                 return False
             if not coastal_vision.reticle_ready:
+                self.last_stop_reason = "缺少抛竿落点模板"
                 runtime.log("缺少抛竿落点模板 resource/image/fishing/cast_bobber_*.png，无法启动海岸巡逻钓鱼。")
                 return False
 
@@ -2684,11 +2899,17 @@ class CoastalFishingEngine:
         sprint_sync = _PatrolSprintSync(runtime, adapter)
         last_patrol_frame = None
         self._cached_player_name: str | None = None
+        self._capture_lost = False
+        self._input_rejected = False
         aim_cancels = 0
         cancel_reasons: Counter[str] = Counter()
         escaped = 0
         misses = 0
         stop_reason = ""
+        # 终态分类：completed 正常收工 / stopped 用户停止或预设停止条件 / failed 无法继续巡逻。
+        exit_status = "completed"
+        # 任何“无法继续”的中断（含恢复途中被取消）都以失败/停止终态返回，绝不再报“已完成”。
+        aborted = False
         harvest_counts: Counter[str] = Counter()
         stats_tracker = (
             None
@@ -2740,6 +2961,44 @@ class CoastalFishingEngine:
                 return
             if not runtime.stopped:
                 sprint_sync.brake_live(task_time.monotonic())
+
+        def _failure_reason(stage: str) -> str:
+            """给失败阶段补上底层原因（丢画面/输入被拒），避免现场只看到笼统的“掉头失败”。"""
+            if self._capture_lost:
+                return f"{stage}：连续未获取到有效游戏画面"
+            if self._input_rejected:
+                return f"{stage}：键鼠输入被拒绝"
+            return stage
+
+        def _user_stop_reason() -> str:
+            """区分暂停、用户禁用与普通手动停止，避免所有停止都写成笼统的“手动停止”。"""
+            task = getattr(runtime, "task", None)
+            if getattr(task, "paused", False) is True:
+                return "任务暂停"
+            if getattr(task, "enabled", True) is False:
+                return "用户停止"
+            return "手动停止"
+
+        def _set_failure(stage: str) -> None:
+            nonlocal exit_status, stop_reason, aborted
+            aborted = True
+            if runtime.stopped:
+                # 停止请求会打断前进与核验，后续判据必然失败；终态与原因按用户停止归类，
+                # 具体中断阶段只写调试日志，避免把停止误报成掉头失败或画面丢失。
+                exit_status = "stopped"
+                stop_reason = stop_reason or _user_stop_reason()
+                runtime.log(f"海岸巡逻在{stage}阶段收到停止请求，按停止收尾。", detail=True)
+                self.last_stop_reason = stop_reason
+                return
+            exit_status = "failed"
+            stop_reason = stop_reason or _failure_reason(stage)
+            self.last_stop_reason = stop_reason
+
+        def _stop_patrol_motion() -> None:
+            nonlocal walking
+            if walking and fwd_b is not None:
+                adapter._up(fwd_b)
+            walking = False
 
         def retry_candidates(frame):
             return (fish for fish in detect_fish_shadows(frame, tracker=adaptive_tracker)
@@ -2901,11 +3160,14 @@ class CoastalFishingEngine:
 
         try:
             if not self._prepare_start_location(runtime, allow_map_return=allow_start_map_return):
+                _set_failure("起步未处于可用海岸")
                 return False
             # Auto-equip fishing rod via Tab tool wheel if holding another tool at startup.
             if not patrol_only and not ensure_fishing_rod_equipped(runtime, adapter, fishing_vision):
+                _set_failure("未能装备钓鱼竿")
                 return False
             if runtime.stopped:
+                self.last_stop_reason = "手动停止"
                 return False
 
             # Lock camera down to full top-down angle and detect initial ocean side.
@@ -2913,7 +3175,10 @@ class CoastalFishingEngine:
             if runtime.stopped:
                 return False
 
-            init_frame = runtime.capture()
+            init_frame = self._capture_bounded(runtime)
+            if init_frame is None:
+                _set_failure("起步无法获取有效游戏画面")
+                return False
             init_ocean = segment_open_ocean(init_frame, tracker=adaptive_tracker)
             ocean_side = detect_ocean_side(init_frame, ocean_mask=init_ocean)
             matched_startup_frame = init_frame
@@ -2925,7 +3190,10 @@ class CoastalFishingEngine:
                     adapter.check()
                     runtime.move_camera(320, 0)
                     runtime.sleep(0.14)
-                    scan_frame = runtime.capture()
+                    scan_frame = self._capture_bounded(runtime)
+                    if scan_frame is None:
+                        _set_failure("起步环顾时无法获取有效游戏画面")
+                        return False
                     scan_ocean = segment_open_ocean(scan_frame, tracker=adaptive_tracker)
                     candidate_side = detect_ocean_side(scan_frame, ocean_mask=scan_ocean)
                     if candidate_side is not None:
@@ -2946,9 +3214,14 @@ class CoastalFishingEngine:
                     self._cached_player_name = updated_name
                 if map_ok and map_side is not None:
                     ocean_side = map_side
-                    matched_startup_frame = runtime.capture()
+                    map_frame = self._capture_bounded(runtime)
+                    if map_frame is None:
+                        _set_failure("开局地图返海后无法获取有效游戏画面")
+                        return False
+                    matched_startup_frame = map_frame
             if ocean_side is None:
                 sampler.submit(init_frame, "ocean_not_found", meta={"frame_kind": "startup"}, priority=True)
+                _set_failure("附近未检测到海岸")
                 runtime.log(
                     "附近未检测到海岸，若当前位于城内或淡水钓点请先前往海边后再启动海岸巡逻"
                     "（淡水河塘请改用「定点自动钓鱼」，星空街市请使用「星空街市绕桥自动钓鱼」）。"
@@ -2965,10 +3238,16 @@ class CoastalFishingEngine:
 
             while not runtime.stopped:
                 if max_catches > 0 and catches >= max_catches:
+                    exit_status = "completed"
+                    stop_reason = f"达到计划钓获数 {max_catches}"
                     break
 
                 adapter.check()
-                frame = runtime.capture()
+                frame = self._capture_bounded(runtime, on_first_failure=_stop_patrol_motion)
+                if frame is None:
+                    if not runtime.stopped:
+                        _set_failure("巡逻中无法获取有效游戏画面")
+                    break
                 last_patrol_frame = frame
                 now = task_time.monotonic()
                 dt_loop = max(0.0, min(0.5, now - last_loop_at))
@@ -2981,6 +3260,8 @@ class CoastalFishingEngine:
                     last_bag_check_at = now
                     if runtime.find_text(BAG_FULL_KEYWORDS, roi=CENTER_TOAST_ROI, frame=frame) is not None:
                         runtime.log("检测到背包已满或钓具状态提示，海岸巡逻钓鱼安全停止。")
+                        exit_status = "stopped"
+                        stop_reason = "背包已满或钓具状态提示"
                         break
 
                 # 2. Dismiss lingering catch/dialogue bubble or "还不是很饿" overeat confirmation choice.
@@ -3037,6 +3318,8 @@ class CoastalFishingEngine:
                         walking = False
                     eats += eat_inc
                     if not can_cont:
+                        exit_status = "stopped"
+                        stop_reason = "饥饿值为 0 或体力无法恢复"
                         break
                     if eat_inc > 0:
                         walking = False
@@ -3065,7 +3348,11 @@ class CoastalFishingEngine:
                         adapter._up(fwd_b)
                         walking = False
                     runtime.sleep(0.22)
-                    rechk = runtime.capture()
+                    rechk = self._capture_bounded(runtime)
+                    if rechk is None:
+                        if not runtime.stopped:
+                            _set_failure("检查阻塞弹窗时无法获取有效游戏画面")
+                        break
                     if not runtime.stopped and self._dismiss_stuck_map_overlay(runtime, rechk):
                         prev_motion_frame = None
                         stall_ticks = 0
@@ -3327,6 +3614,7 @@ class CoastalFishingEngine:
                                     runtime.move_camera(-verify_yaw, 0)
                                     runtime.sleep(0.08)
                                 if outcome == "stop":
+                                    exit_status = "stopped"
                                     stop_reason = "体力不足，未能恢复抛竿"
                                     break
                                 runtime.log("进食后附近未找到原鱼影，继续沿岸搜索。", detail=True)
@@ -3485,10 +3773,14 @@ class CoastalFishingEngine:
                         return False
                     walk_time += max(0.0, task_time.monotonic() - probe_started)
                     if probe == "done":
-                        response, forward_px = coastal_forward_progress(
-                            frame, runtime.capture(), ocean_side=ocean_side,
+                        after_probe = self._capture_bounded(runtime)
+                        if after_probe is None:
+                            _set_failure("石礁探路后无法获取有效游戏画面")
+                            break
+                        progress_proved, _response, _forward_px, _note = _forward_probe_evidence(
+                            frame, after_probe, ocean_side=ocean_side, ocean_mask=ocean
                         )
-                        if response >= 0.40 and forward_px <= 1.0:
+                        if not progress_proved:
                             probe = "stalled"
                     if probe == "done":
                         # 保留探路前的里程计，低置信度配准仍可由原有长时间前向停滞守护接管。
@@ -3506,7 +3798,7 @@ class CoastalFishingEngine:
                         f"前行通道检测到石礁（实体 {rock_state.area_px}px，近端 {rock_state.near_px}px），停止前进并掉头。"
                     )
                     if not _turn_with_smooth_fallback(sample_frame=frame, label="前方石礁", verify_rock=True):
-                        stop_reason = "石礁掉头失败"
+                        _set_failure("石礁掉头未通过岸线核验")
                         break
                     runtime.log("石礁掉头复核通过，前行通道已清空，继续沿反方向巡逻。", detail=True)
                     rock_turn_cooldown_until = task_time.monotonic() + 2.0
@@ -3566,6 +3858,7 @@ class CoastalFishingEngine:
                             continue
                         runtime.log("码头内陆绕行受阻，回退为安全掉头。", detail=True)
                         if not _do_turnaround(sample_frame=frame):
+                            _set_failure("码头绕行受阻且掉头未通过核验")
                             break
                         continue
                 else:
@@ -3689,6 +3982,7 @@ class CoastalFishingEngine:
                             priority=True,
                         )
                         runtime.log("已偏离海岸较远且周围未重新发现海面，海岸巡逻安全停止，避免在障碍物处卡住。")
+                        _set_failure("偏离海岸且无法重新发现海面")
                         break
                     # Gently yaw in place toward the expected ocean side to re-acquire shoreline.
                     search_dx = -165 if ocean_side == "left" else 165
@@ -3811,10 +4105,12 @@ class CoastalFishingEngine:
                                     )
                                     continue
                             if not _turn_with_smooth_fallback(sample_frame=frame, label="内凹湾或礁石"):
+                                _set_failure("内凹湾或礁石掉头未通过核验")
                                 break
                         continue
                     if turn_in_place_ticks >= 10:
                         if not _turn_with_smooth_fallback(sample_frame=frame, label="急弯死角"):
+                            _set_failure("急弯死角掉头未通过核验")
                             break
                         continue
                     runtime.sleep(0.10)
@@ -3828,7 +4124,11 @@ class CoastalFishingEngine:
 
                 # 7. Hold forward key to patrol along the shoreline & sync no-stamina auto-sprint.
                 if not walking:
-                    adapter._down(fwd_b)
+                    # 输入被拒绝时不能把 walking 置真，否则后续循环会以为角色仍在前进。
+                    if not adapter._down(fwd_b):
+                        self._input_rejected = True
+                        _set_failure("巡逻前进输入被拒绝")
+                        break
                     walking = True
                     prev_motion_frame = frame
                     prev_motion_at = now
@@ -4041,36 +4341,75 @@ class CoastalFishingEngine:
                                 )
                             continue
                     if not _turn_with_smooth_fallback(sample_frame=frame, label="海岸尽头障碍"):
+                        _set_failure("海岸尽头障碍掉头未通过核验")
                         break
                     continue
 
                 runtime.sleep(0.08)
+        except TaskDisabledException:
+            aborted = True
+            if runtime.stopped:
+                # 用户停止与 MCP 取消沿用框架取消语义；finally 只负责统计与释放输入。
+                exit_status = "stopped"
+                stop_reason = stop_reason or _user_stop_reason()
+                runtime.log(f"海岸巡逻按停止请求取消：{stop_reason}。", detail=True)
+                raise
+            exit_status = "failed"
+            stop_reason = stop_reason or "游戏窗口已断开或任务被禁用"
+            runtime.log(f"海岸巡逻中止：{stop_reason}；已停止移动并释放输入。", detail=True)
+        except RuntimeError as exc:
+            # 捕获后端在巡逻途中持续失效：先由 finally 释放输入，再以可诊断的失败终态收尾。
+            aborted = True
+            if not runtime.stopped:
+                exit_status = "failed"
+                stop_reason = stop_reason or f"巡逻途中画面捕获中断（{exc}）"
+            runtime.log(f"海岸巡逻画面捕获异常：{exc}；已停止移动并释放输入。", detail=True)
         finally:
-            if not runtime.stopped and last_patrol_frame is not None:
-                _brake_live_sprint()
-            sprint_sync.last_toggled_frame = None
-            if stats_tracker is not None:
-                stats_tracker.finish(
-                    status="stopped" if runtime.stopped else ("failed" if stop_reason == "石礁掉头失败" else "completed"),
-                    stop_reason=stop_reason or ("手动停止" if runtime.stopped else ""),
-                    casts=casts,
-                    catches=catches,
-                    gold_catches=gold_catches,
-                    eats=eats,
-                    escaped=escaped,
-                    timeouts=misses,
-                    fish=harvest_counts,
-                    meta={
-                        "target_quality": target_quality,
-                        "turnarounds": turnarounds,
-                        "pier_bypasses": pier_bypasses,
-                    },
-                )
+            try:
+                # 用户停止优先于“正常收工”判定，保证统计终态与结束原因一致。
+                if runtime.stopped and exit_status != "failed":
+                    exit_status = "stopped"
+                    stop_reason = stop_reason or _user_stop_reason()
+                if not runtime.stopped and last_patrol_frame is not None:
+                    try:
+                        _brake_live_sprint()
+                    except RuntimeError:
+                        runtime.log("收尾刹车无法抓取新画面，直接释放输入。", detail=True)
+                sprint_sync.last_toggled_frame = None
+                if stats_tracker is not None:
+                    try:
+                        stats_tracker.finish(
+                            status=exit_status,
+                            stop_reason=stop_reason or (_user_stop_reason() if runtime.stopped else ""),
+                            casts=casts,
+                            catches=catches,
+                            gold_catches=gold_catches,
+                            eats=eats,
+                            escaped=escaped,
+                            timeouts=misses,
+                            fish=harvest_counts,
+                            meta={
+                                "target_quality": target_quality,
+                                "turnarounds": turnarounds,
+                                "pier_bypasses": pier_bypasses,
+                            },
+                        )
+                    except (OSError, TypeError, ValueError):
+                        # 统计收尾（磁盘/序列化）失败不能阻断输入释放，仅记录到调试日志。
+                        runtime.log("渔获统计收尾失败，继续释放键鼠输入。", detail=True)
+            finally:
+                try:
+                    adapter.release()
+                finally:
+                    # 含提前 return 的每条退出路径都留下可读原因，供任务层展示与现场诊断。
+                    self.last_stop_reason = stop_reason
 
-            adapter.release()
+        if aborted:
+            runtime.log(f"海岸巡逻自动钓鱼中断停止：{stop_reason}；已释放输入并停止巡逻。")
+            return False
 
-        if stop_reason == "石礁掉头失败":
-            runtime.log("石礁掉头未通过岸线核验，已释放输入并停止巡逻。")
+        if runtime.stopped:
+            runtime.log(f"海岸巡逻自动钓鱼已按停止请求收尾（{stop_reason or '手动停止'}），输入已释放。", detail=True)
             return False
 
         if patrol_only:

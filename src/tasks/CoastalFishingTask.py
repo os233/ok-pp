@@ -83,8 +83,15 @@ class CoastalFishingTask(BasePPTask):
                     runtime.log("未获取到有效游戏画面，海岸巡逻自动钓鱼安全停止。")
                     return False
                 self.info_set("策略", str(self.config.get("鱼影目标策略") or ""))
-                ok = CoastalFishingEngine().execute(runtime, params)
-                self.info_set("状态", "已完成" if ok else "已停止")
+                engine = CoastalFishingEngine()
+                ok = engine.execute(runtime, params)
+                reason = getattr(engine, "last_stop_reason", "")
+                if ok:
+                    self.info_set("状态", "已完成")
+                elif reason:
+                    self.info_set("状态", f"已停止：{reason}")
+                else:
+                    self.info_set("状态", "已停止")
                 return ok
             finally:
                 runtime.release()

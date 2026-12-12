@@ -35,7 +35,9 @@ from src.core.clock import (
     server_day_key,
 )
 from src.core.fishing_stats import load_fishing_stats
+from src.gui.layout import reflow_grid
 from src.gui.theme_palette import brand_amber, brand_green, card_frame_qss
+from src.runtime.mode import runtime_mode, session_window
 from src.tasks.AutoCookTask import AutoCookTask
 from src.tasks.AutoNavigateTask import AutoNavigateTask
 from src.tasks.BazaarBridgeFishingTask import BazaarBridgeFishingTask
@@ -45,12 +47,12 @@ from src.tasks.FishingTask import FishingTask
 from src.tasks.ResidentAssistTask import ASSIST_GROUPS, ASSIST_ITEMS, AssistItemSpec, ResidentAssistTask
 
 _QUICK_TASK_CARDS: tuple[tuple[type, str, str], ...] = (
-    (DailyTask, "一键日常", "飞件箱 / 活动签到 / 足迹 / 万象收藏 / 街市交游"),
-    (FishingTask, "定点自动钓鱼", "当前水边自动抛竿瞄准鱼影与红线防断"),
-    (CoastalFishingTask, "海岸巡逻钓鱼", "最俯视 2D 循岸巡逻 + ONNX 识鱼 + 绕码头"),
-    (BazaarBridgeFishingTask, "街市绕桥钓鱼", "星空街市拱桥四点位循环 + 抢鱼回避"),
-    (AutoCookTask, "安全自动做菜", "双层保护严防消耗紫/金高品质食材"),
-    (AutoNavigateTask, "自动寻路", "青色信标 3D 寻路找艾莎莎尼或任意友邻"),
+    (DailyTask, "一键日常", "按任务设置依次领取飞件、签到和收藏奖励"),
+    (FishingTask, "定点自动钓鱼", "面向水面站好，自动瞄准、抛竿和收线"),
+    (CoastalFishingTask, "海岸巡逻钓鱼", "沿海岸寻找鱼影，自动转向和绕行"),
+    (BazaarBridgeFishingTask, "街市绕桥钓鱼", "在星空街市的拱桥附近循环找鱼"),
+    (AutoCookTask, "安全自动做菜", "打开烹饪界面，保留紫色和金色食材"),
+    (AutoNavigateTask, "自动寻路", "跟随地图信标，前往街市或寻找友邻"),
 )
 
 
@@ -109,6 +111,9 @@ class QuickAssistTab(CustomTab):
         self._item_switches: dict[str, Switch] = {}
         self._group_badges: dict[str, Pill] = {}
         self._quick_buttons: list[tuple[type, Button, Pill]] = []
+        self._grids: list[tuple[QGridLayout, int]] = []
+        self._compact: bool | None = None
+        self._item_modes: dict[str, Pill] = {}
         self._preview_chips: list[QWidget] = []
         self._last_preview_sig: tuple[bool, tuple[str, ...]] | None = None
         self._cached_stats_key: tuple[str, int, int] | None = None
@@ -161,21 +166,19 @@ class QuickAssistTab(CustomTab):
         header_row.setSpacing(10)
         title_box = QVBoxLayout()
         title_box.setSpacing(2)
-        self.page_title = Label("星布谷地 · 快捷辅助", "title", self)
-        self.page_subtitle = Label(
-            "06:00 日切与格连菜市提醒 · 11 项常驻辅助集中开关 · 常用后台任务一键直达",
-            "caption",
-            self,
-        )
+        self.page_title = Label("快捷辅助", "title", self)
+        self.page_subtitle = Label("", "caption", self)
+        self.page_subtitle.setWordWrap(True)
         title_box.addWidget(self.page_title)
         title_box.addWidget(self.page_subtitle)
         header_row.addLayout(title_box, 1)
 
-        self.mode_pill = Pill("三模式后台就绪", "neutral", self)
+        self.mode_pill = Pill("等待设备", "neutral", self)
         header_row.addWidget(self.mode_pill, 0, Qt.AlignmentFlag.AlignVCenter)
         self.addLayout(header_row)
 
         kpi_grid = QGridLayout()
+        self._grids.append((kpi_grid, 3))
         kpi_grid.setSpacing(12)
         self.kpi_day = _KpiCard("当前游戏日（06:00 日切）", "green", self)
         self.kpi_market = _KpiCard("格连菜市 · 实时时段", "amber", self)
@@ -195,9 +198,9 @@ class QuickAssistTab(CustomTab):
         top_bar.setSpacing(10)
         top_title_col = QVBoxLayout()
         top_title_col.setSpacing(2)
-        self.assist_title = Label("常驻辅助总控（11 项）", "strong", self.assist_card)
+        self.assist_title = Label("常驻辅助", "strong", self.assist_card)
         self.assist_desc = Label(
-            "启用总开关后自动在后台监听画面并按勾选子项触发；对话、提竿、节奏、做菜与界面领奖均支持后台运行",
+            "勾选需要的辅助，再打开总开关并启动执行器。关闭总开关会保留勾选。",
             "caption",
             self.assist_card,
         )
@@ -245,6 +248,7 @@ class QuickAssistTab(CustomTab):
             grp_lay.addLayout(grp_hdr)
 
             grid = QGridLayout()
+            self._grids.append((grid, 2))
             grid.setSpacing(8)
             for idx, spec in enumerate(specs):
                 row_widget = self._build_assist_item_tile(spec, grp_frame)
@@ -270,12 +274,13 @@ class QuickAssistTab(CustomTab):
         quick_lay = QVBoxLayout(self.quick_card)
         quick_lay.setContentsMargins(16, 14, 16, 16)
         quick_lay.setSpacing(10)
-        quick_lay.addWidget(Label("常用任务快捷启动", "strong", self.quick_card))
-        quick_lay.addWidget(
-            Label("以下按钮直接联动任务页与执行器；需要调整详细参数时请前往左侧「任务」页签", "caption", self.quick_card)
-        )
+        quick_lay.addWidget(Label("常用任务", "strong", self.quick_card))
+        self.quick_hint = Label("", "caption", self.quick_card)
+        self.quick_hint.setWordWrap(True)
+        quick_lay.addWidget(self.quick_hint)
 
         quick_grid = QGridLayout()
+        self._grids.append((quick_grid, 2))
         quick_grid.setSpacing(10)
         for idx, (task_cls, title, desc) in enumerate(_QUICK_TASK_CARDS):
             tile = QFrame(self.quick_card)
@@ -299,6 +304,7 @@ class QuickAssistTab(CustomTab):
             t_lay.addLayout(text_col, 1)
 
             btn = Button("启动", variant="primary", parent=tile)
+            btn.setAccessibleName(title)
             btn.setFixedWidth(74)
             btn.clicked.connect(lambda _=False, cls=task_cls: self._toggle_quick_task(cls))
             t_lay.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -306,7 +312,20 @@ class QuickAssistTab(CustomTab):
             quick_grid.addWidget(tile, idx // 2, idx % 2)
 
         quick_lay.addLayout(quick_grid)
-        self.add_widget(self.quick_card)
+        self.vBoxLayout.insertWidget(2, self.quick_card)
+
+    def resizeEvent(self, event: Any) -> None:
+        """窄窗口逐行排列，保留同一组开关及信号连接。"""
+        super().resizeEvent(event)
+        compact = self.viewport().width() < 800
+        if self._compact == compact:
+            return
+        self._compact = compact
+        margin = 12 if compact else 28
+        self.vBoxLayout.setContentsMargins(margin, 20, margin, 28)
+        for grid, columns in self._grids:
+            reflow_grid(grid, 1 if compact else columns)
+        self.view.updateGeometry()
 
     def _build_assist_item_tile(self, spec: AssistItemSpec, parent: QWidget) -> QFrame:
         tile = QFrame(parent)
@@ -320,9 +339,8 @@ class QuickAssistTab(CustomTab):
         title_row = QHBoxLayout()
         title_row.setSpacing(6)
         title_row.addWidget(Label(spec.title, "strong", tile))
-        if spec.bg_capable:
-            bg_pill = Pill("后台可用", "success", tile)
-            title_row.addWidget(bg_pill)
+        self._item_modes[spec.key] = Pill("", "neutral", tile)
+        title_row.addWidget(self._item_modes[spec.key])
         title_row.addStretch(1)
         text_col.addLayout(title_row)
         desc_lbl = Label(spec.desc, "caption", tile)
@@ -331,6 +349,7 @@ class QuickAssistTab(CustomTab):
         lay.addLayout(text_col, 1)
 
         sw = Switch(checked=spec.default, parent=tile)
+        sw.setAccessibleName(spec.title)
         sw.toggled.connect(lambda checked, k=spec.key: self._on_item_toggled(k, checked))
         self._item_switches[spec.key] = sw
         lay.addWidget(sw, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -355,6 +374,7 @@ class QuickAssistTab(CustomTab):
 
     def _sync_from_task(self) -> None:
         task = self._resident_task()
+        self.assist_card.setEnabled(task is not None)
         if task is not None:
             with QSignalBlocker(self.master_switch):
                 self.master_switch.setChecked(bool(getattr(task, "enabled", False) or task.config.get("_enabled", False)))
@@ -437,9 +457,8 @@ class QuickAssistTab(CustomTab):
             pill = self._group_badges[group_name]
             pill.setText(f"{on_count}/{len(specs)}")
         master_on = self.master_switch.isChecked()
-        state_prefix = "运行中" if master_on else "已勾选"
+        state_prefix = "已启用" if master_on else "已勾选"
         self.enabled_count_pill.setText(f"{state_prefix} {total_on}/{len(ASSIST_ITEMS)}")
-        self._last_preview_sig = None
         self._rebuild_preview_chips()
 
     def _rebuild_preview_chips(self) -> None:
@@ -485,11 +504,49 @@ class QuickAssistTab(CustomTab):
         self._refresh_quick_buttons()
 
     def _refresh_quick_buttons(self) -> None:
+        executor = self._get_executor()
+        manager = getattr(executor, "device_manager", None)
+        window = session_window(executor)
+        mode = runtime_mode(executor)
+        isolated = mode != "desktop_background"
+        label, hint = {
+            "desktop_background": ("普通桌面", "可遮挡游戏窗口，请勿最小化。移动、转视角和部分快捷键会临时置前。"),
+            "child_session_host": ("宿主控制子会话", "画面和操作由子会话代理转发，宿主桌面保持隔离。"),
+            "child_session_internal": ("子会话内运行", "输入只作用于当前子会话，无需再次开启子会话。"),
+        }[mode]
+        connected = bool(getattr(window, "exists", False))
+        if connected and hasattr(executor, "connected"):
+            connected = executor.connected()
+        self.mode_pill.setText(f"{label} · {'已连接' if connected else '未连接'}" if manager else "等待设备")
+        self.mode_pill.set_tone("success" if connected else "neutral")
+        self.page_subtitle.setText(hint if manager else "正在等待执行器和设备信息")
+        self.quick_hint.setText(
+            "所有任务在子会话内执行，详细参数可在「任务」页调整。" if isolated
+            else "自动寻路全程使用前台。其他任务按动作临时置前，详细参数可在「任务」页调整。"
+        )
+        for spec in ASSIST_ITEMS:
+            self._item_modes[spec.key].setText("子会话" if isolated else "可后台识别" if spec.bg_capable else "需前台")
         for task_cls, btn, pill in self._quick_buttons:
             task = self._find_task(task_cls)
-            active = _is_task_active(task)
-            btn.setText("停止" if active else "启动")
-            pill.setText("运行中" if active else "待命")
+            btn.setEnabled(task is not None)
+            if task is None:
+                state, tone, action = "未加载", "neutral", "启动"
+            elif task.running:
+                paused = task.paused or getattr(executor, "paused", False)
+                state, tone, action = ("已暂停", "warning", "停止") if paused else ("运行中", "success", "停止")
+            elif start_pending(task):
+                state, tone, action = "等待启动", "accent", "取消"
+            elif task.enabled:
+                state, tone, action = "排队中", "accent", "取消"
+            else:
+                state, tone, action = "待命", "neutral", "启动"
+            btn.setText(action)
+            pill.setText(state)
+            pill.set_tone(tone)
+            btn.setToolTip(
+                "子会话隔离运行" if isolated else "任务全程使用游戏前台" if task_cls.requires_foreground_input
+                else "默认后台运行，必要动作临时置前"
+            )
 
     def _refresh_dynamic_state(self) -> None:
         day_str = server_day_key()

@@ -3,8 +3,8 @@
 为日常领奖、自动钓鱼、安全做菜、3D 自动寻路及 11 项常驻辅助提供统一 1280×720 画面归一化、
 OCR 坐标映射、暂停感知时钟与三模式后台透明输入路由：
 - ChildSession 宿主 / 内部模式：全部动作直通子会话独立输入队列，零宿主干扰；
-- 普通桌面后台模式：UI 点击/滚动/拖拽与后台左键全经 ``PPInteraction`` 零切焦后台执行，
-  UI 推进走后台消息，必要的原始快捷键和视角借焦后归还；采帧与鼠标长按不等待宿主前台。
+- 普通桌面后台模式：UI 点击/滚动/拖拽与后台左键经 ``PPInteraction`` 零切焦执行，
+  原始快捷键、3D 长按与相对视角按需置前后归还；采帧与等待不抢占宿主机焦点。
 """
 
 from __future__ import annotations
@@ -59,6 +59,14 @@ ACTION_TO_CONFIG_KEY: dict[str, tuple[str, str]] = {
     "secondary_action": ("冲刺", "right"),
     "chat": ("聊天", "enter"),
 }
+
+# 这些逻辑动作已验证依赖 Unity 原始输入；改绑按键不应把同一动作改成后台窗口消息。
+_RAW_INPUT_ACTIONS = frozenset(
+    {
+        "phone", "menu", "tool_ring", "backpack", "interact", "skip", "jump",
+        "cursor", "stow_tool", "slow_walk", "sprint", "forward", "backward", "left", "right",
+    }
+)
 
 _MOUSE_BUTTON_NAMES = {
     0: "left",
@@ -219,29 +227,30 @@ class PPInputAdapter:
 
     def window_alive(self) -> bool:
         hwnd_adapter = self.task._hwnd_adapter()
-        if hwnd_adapter is None:
-            return True
-        if getattr(hwnd_adapter, "is_child_session", False):
-            return bool(getattr(hwnd_adapter, "exists", True))
-        return bool(getattr(hwnd_adapter, "exists", True))
+        return bool(getattr(hwnd_adapter, "exists", False))
 
     def minimized(self) -> bool:
-        return False
+        from src.interaction.window import is_minimized
+
+        window = self.task._hwnd_adapter()
+        if getattr(window, "is_child_session", False):
+            return False
+        return is_minimized(getattr(window, "hwnd", 0))
 
     def foreground(self) -> bool:
-        """ChildSession 下子会话内窗口视为始终前台；普通桌面下按真实前台判定。"""
+        """仅允许已连接的子会话代理或当前桌面真正的前台窗口执行前台操作。"""
+        if not self.window_alive():
+            return False
         if self.task.is_child_session_mode:
             return True
         hwnd_adapter = self.task._hwnd_adapter()
         hwnd = int(getattr(hwnd_adapter, "hwnd", 0) or 0)
-        if not hwnd:
-            return True
         from src.interaction.window import is_foreground
 
         return is_foreground(hwnd)
 
     def capturable(self) -> bool:
-        return self.window_alive()
+        return self.window_alive() and not self.minimized()
 
     def check(self) -> None:
         executor = getattr(self.task, "executor", None)
@@ -597,34 +606,29 @@ class PPRuntime:
         target: str | int,
         *,
         post_delay: float = 0.4,
-        allow_brief_focus: bool = False,
+        allow_brief_focus: bool | None = None,
     ) -> bool:
-        """UI 优先后台消息，必要的原始快捷键礼让借焦后归还。"""
+        """未指定时由 PPInteraction 按动作能力自动分流；显式 False 保持纯后台语义。"""
         if self.stopped:
             return False
+        action = target if isinstance(target, str) else None
         if target == "skip" and self.skip_key_override:
-            target = self.skip_key_override
-        norm = self._input._resolve_action_key(target)
+            # 对话配置保存的是物理键名，left 在逻辑动作表中另指角色向左移动。
+            norm = self.task.normalize_key_name(self.skip_key_override)
+        else:
+            norm = self._input._resolve_action_key(target)
         if norm in ("left", "right", "middle"):
             ok = self.task.click_mouse_button(norm, down_time=0.05, after_sleep=post_delay)
             return bool(ok)
-        if self._use_background_input():
-            # 只对已确认需要原始输入的快捷键启用借焦；普通 UI 推进仍走窗口消息。
-            fg = bool(allow_brief_focus)
-            return bool(
-                self.task.send_raw_key(
-                    norm,
-                    down_time=0.05,
-                    after_sleep=post_delay,
-                    foreground=fg,
-                    restore_focus=True,
-                )
-            )
+        foreground = allow_brief_focus
+        if foreground is None and action in _RAW_INPUT_ACTIONS:
+            foreground = True
         return bool(
             self.task.send_raw_key(
                 norm,
                 down_time=0.05,
                 after_sleep=post_delay,
+                foreground=foreground,
                 restore_focus=True,
             )
         )

@@ -22,6 +22,7 @@ from ok.ui.qt.kit.theme import rgba, theme
 from ok.ui.qt.widget.CustomTab import CustomTab
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -39,6 +40,7 @@ from PySide6.QtWidgets import (
 from src.core.clock import server_day_key
 from src.core.fish_rarity import resolve_fish_rarity
 from src.core.fishing_stats import clear_fishing_stats, load_fishing_stats
+from src.gui.layout import reflow_grid
 from src.gui.theme_palette import (
     MODE_COLORS,
     MODE_LABELS,
@@ -89,6 +91,7 @@ class _MetricCard(QFrame):
         self.title_lbl = Label(title, "caption", self)
         self.value_lbl = QLabel("0", self)
         self.sub_lbl = Label("", "caption", self)
+        self.sub_lbl.setWordWrap(True)
         lay.addWidget(self.title_lbl)
         lay.addWidget(self.value_lbl)
         lay.addWidget(self.sub_lbl)
@@ -136,6 +139,8 @@ class FishingReportTab(CustomTab):
         self._session_rows: list[QWidget] = []
         self._rank_rows: list[QWidget] = []
         self._mode_rows: list[QWidget] = []
+        self._metric_grids: list[QGridLayout] = []
+        self._compact: bool | None = None
 
         self._build_ui()
         theme.changed.connect(self._apply_styles)
@@ -152,12 +157,12 @@ class FishingReportTab(CustomTab):
 
     def _build_ui(self) -> None:
         # ── 顶栏：标题 + 模式切换 TabStrip + 操作按钮 ───────────────────────
-        hdr = QHBoxLayout()
+        self._header = hdr = QHBoxLayout()
         hdr.setSpacing(10)
         title_col = QVBoxLayout()
         title_col.setSpacing(2)
         title_col.addWidget(Label("运行统计与渔获日报", "title", self))
-        title_col.addWidget(Label("按游戏 06:00 日切自动归档，涵盖海岸巡逻、街市绕桥、定点钓鱼与常驻提竿", "caption", self))
+        title_col.addWidget(Label("每天 06:00 归档 · 按日期或钓鱼方式查看", "caption", self))
         hdr.addLayout(title_col, 1)
 
         self.view_tabs = TabStrip(look="pill", parent=self)
@@ -173,9 +178,11 @@ class FishingReportTab(CustomTab):
         self.btn_refresh.clicked.connect(self.refresh_data)
         self.btn_export.clicked.connect(self._export_json)
         self.btn_clear.clicked.connect(self._clear_stats)
-        hdr.addWidget(self.btn_refresh)
-        hdr.addWidget(self.btn_export)
-        hdr.addWidget(self.btn_clear)
+        actions = QHBoxLayout()
+        actions.addWidget(self.btn_refresh)
+        actions.addWidget(self.btn_export)
+        actions.addWidget(self.btn_clear)
+        hdr.addLayout(actions)
         self.addLayout(hdr)
 
         self.stack = QStackedWidget(self)
@@ -185,6 +192,29 @@ class FishingReportTab(CustomTab):
         self.stack.addWidget(self.overview_page)
         self.add_widget(self.stack)
 
+    def resizeEvent(self, event: Any) -> None:
+        """窗口不足以并排显示月历和明细时，按阅读顺序纵向排列。"""
+        super().resizeEvent(event)
+        compact = self.viewport().width() < 980
+        if compact == self._compact:
+            return
+        self._compact = compact
+        direction = QBoxLayout.Direction.TopToBottom if compact else QBoxLayout.Direction.LeftToRight
+        for layout in (self._header, self._day_body, self._rank_header):
+            layout.setDirection(direction)
+        margin = 12 if compact else 28
+        self.vBoxLayout.setContentsMargins(margin, 20, margin, 28)
+        for grid in self._metric_grids:
+            reflow_grid(grid, 2 if compact else 4)
+        reflow_grid(self.mode_grid, 1 if compact else 2)
+        self.cal_card.setMaximumWidth(980 if compact else 360)
+        # QStackedWidget 的最小宽度还包含隐藏页，切换列数后要一并刷新其尺寸缓存。
+        for widget in (self.rank_card, self.mode_compare_card, self.overview_page, self.daily_page, self.stack):
+            widget.layout().invalidate()
+            widget.layout().activate()
+            widget.updateGeometry()
+        self.view.updateGeometry()
+
     def _build_daily_page(self) -> QWidget:
         page = QWidget(self)
         lay = QVBoxLayout(page)
@@ -193,6 +223,7 @@ class FishingReportTab(CustomTab):
 
         # 4 张日 KPI
         kpi_grid = QGridLayout()
+        self._metric_grids.append(kpi_grid)
         kpi_grid.setSpacing(10)
         self.day_kpi_catches = _MetricCard("当日钓获总数", "green", page)
         self.day_kpi_rare = _MetricCard("紫·金稀有与焕彩", "purple", page)
@@ -205,12 +236,12 @@ class FishingReportTab(CustomTab):
         lay.addLayout(kpi_grid)
 
         # 下方双栏：左月历 + 右当日明细
-        body = QHBoxLayout()
+        self._day_body = body = QHBoxLayout()
         body.setSpacing(14)
 
         # 左侧月历卡片
         self.cal_card = QFrame(page)
-        self.cal_card.setFixedWidth(360)
+        self.cal_card.setMinimumWidth(330)
         cal_lay = QVBoxLayout(self.cal_card)
         cal_lay.setContentsMargins(14, 12, 14, 14)
         cal_lay.setSpacing(10)
@@ -265,7 +296,7 @@ class FishingReportTab(CustomTab):
         det_hdr.addStretch(1)
         self.day_search_edit = QLineEdit(self.day_detail_card)
         self.day_search_edit.setPlaceholderText("筛选鱼种名称…")
-        self.day_search_edit.setFixedWidth(180)
+        self.day_search_edit.setMaximumWidth(180)
         self.day_search_edit.textChanged.connect(self._render_day_detail)
         det_hdr.addWidget(self.day_search_edit)
         det_lay.addLayout(det_hdr)
@@ -302,6 +333,7 @@ class FishingReportTab(CustomTab):
         lay.setSpacing(14)
 
         kpi_grid = QGridLayout()
+        self._metric_grids.append(kpi_grid)
         kpi_grid.setSpacing(10)
         self.ov_kpi_catches = _MetricCard("累计钓获总数", "green", page)
         self.ov_kpi_species = _MetricCard("已收录鱼种", "amber", page)
@@ -330,7 +362,7 @@ class FishingReportTab(CustomTab):
         rk_lay.setContentsMargins(16, 14, 16, 16)
         rk_lay.setSpacing(10)
 
-        rk_hdr = QHBoxLayout()
+        self._rank_header = rk_hdr = QHBoxLayout()
         rk_hdr.setSpacing(8)
         rk_hdr.addWidget(Label("全周期鱼种排行榜", "strong", self.rank_card))
         rk_hdr.addStretch(1)
@@ -344,13 +376,15 @@ class FishingReportTab(CustomTab):
 
         self.rank_sort_combo = ComboBox(items=["按数量排序", "按品质排序", "按名称排序"], parent=self.rank_card)
         self.rank_sort_combo.currentIndexChanged.connect(lambda _: self._render_overview())
-        rk_hdr.addWidget(self.rank_sort_combo)
+        rank_tools = QHBoxLayout()
+        rank_tools.addWidget(self.rank_sort_combo)
 
         self.rank_search_edit = QLineEdit(self.rank_card)
         self.rank_search_edit.setPlaceholderText("搜索鱼种…")
         self.rank_search_edit.setFixedWidth(160)
         self.rank_search_edit.textChanged.connect(lambda _: self._render_overview())
-        rk_hdr.addWidget(self.rank_search_edit)
+        rank_tools.addWidget(self.rank_search_edit)
+        rk_hdr.addLayout(rank_tools)
         rk_lay.addLayout(rk_hdr)
 
         self.rank_list_box = QWidget(self.rank_card)
@@ -585,9 +619,13 @@ class FishingReportTab(CustomTab):
                 f"钓获 {int(sess.get('catches') or 0)} 条 / 抛竿 {int(sess.get('casts') or 0)} 次 · "
                 f"{_fmt_duration(float(sess.get('duration_secs') or 0))}"
             )
-            rl.addWidget(Label(summary, "body", row), 1)
+            summary_label = Label(summary, "body", row)
+            summary_label.setWordWrap(True)
+            rl.addWidget(summary_label, 1)
             reason = str(sess.get("stop_reason") or ("进行中" if sess.get("status") == "running" else "已完成"))
-            rl.addWidget(Label(reason, "caption", row))
+            reason_label = Label(reason, "caption", row)
+            reason_label.setWordWrap(True)
+            rl.addWidget(reason_label, 1)
             self.session_list_lay.addWidget(row)
             self._session_rows.append(row)
 
@@ -698,7 +736,8 @@ class FishingReportTab(CustomTab):
                     tile,
                 )
             )
-            self.mode_grid.addWidget(tile, idx // 2, idx % 2)
+            cols = 1 if self._compact else 2
+            self.mode_grid.addWidget(tile, idx // cols, idx % cols)
             self._mode_rows.append(tile)
 
         # 鱼种排行榜

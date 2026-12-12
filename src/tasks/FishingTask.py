@@ -18,6 +18,7 @@ from src.core.fishing_stats import FishingSessionTracker
 from src.runtime.pp_runtime import PPRuntime
 from src.runtime.task_clock import bind_task_clock, task_time
 from src.tasks.BasePPTask import BasePPTask
+from src.tasks.fishing_cast import observe_cast
 from src.vision.bazaar_fishing_vision import (
     detect_bazaar_canal_fish,
     is_bazaar_canal_water,
@@ -37,7 +38,6 @@ from src.vision.fishing_vision import (
     CENTER_TOAST_ROI,
     MAX_EAT_ATTEMPTS,
     NO_STAMINA_KEYWORDS,
-    REJECT_CAST_KEYWORDS,
     BiteHit,
     FishingVision,
     dismiss_fishing_blocking_popup,
@@ -232,6 +232,7 @@ class FishingTask(BasePPTask):
             )
             max_loop_guards = max_casts * 2 + 8
             loop_steps = 0
+            completed = False
 
             try:
                 while casts < max_casts and loop_steps < max_loop_guards:
@@ -395,30 +396,12 @@ class FishingTask(BasePPTask):
                             finally:
                                 _set_left_hold(adapter, False, allow_background=True)
 
-                        cast_confirm_deadline = task_time.monotonic() + 2.2
-                        cast_confirmed = not vision.tool_tab_ready
-                        exhausted_toast = False
-                        check_frame = pre_frame
-                        while task_time.monotonic() < cast_confirm_deadline and not runtime.stopped:
-                            runtime.sleep(0.12)
-                            check_frame = runtime.capture()
-                            if vision.tool_tab_ready and not vision.is_tool_visible(check_frame):
-                                if runtime.find_text(NO_STAMINA_KEYWORDS, roi=CENTER_TOAST_ROI, frame=check_frame) is not None:
-                                    exhausted_toast = True
-                                else:
-                                    cast_confirmed = True
-                                break
-
-                        if runtime.stopped:
+                        cast_state, check_frame = observe_cast(runtime, vision)
+                        if cast_state == "stopped":
                             stop_reason = "手动停止"
                             return False
 
-                        if not exhausted_toast and not cast_confirmed:
-                            check_frame = runtime.capture()
-                            if runtime.find_text(NO_STAMINA_KEYWORDS, roi=CENTER_TOAST_ROI, frame=check_frame) is not None:
-                                exhausted_toast = True
-
-                        if exhausted_toast:
+                        if cast_state == "stamina":
                             cont, ate_ok, exhausted_recoveries = self._try_fallback_eat(
                                 runtime,
                                 food_vision,
@@ -437,8 +420,8 @@ class FishingTask(BasePPTask):
                                 eats += 1
                             continue
 
-                        if not cast_confirmed:
-                            if runtime.find_text(REJECT_CAST_KEYWORDS, roi=CENTER_TOAST_ROI, frame=check_frame) is not None:
+                        if cast_state in ("rejected", "unconfirmed"):
+                            if cast_state == "rejected":
                                 stop_reason = "离水面过远无法抛竿"
                                 runtime.log("当前位置离水面太远或无法抛竿，请靠近水边面向水面后再试。")
                                 break
@@ -625,10 +608,15 @@ class FishingTask(BasePPTask):
                     self.info_set("抛竿", f"{casts}/{max_casts}")
                     self.info_set("钓获", catches)
                     runtime.sleep(0.55 if (reel_outcome == "caught" and record_harvest) else 0.65)
+                completed = casts >= max_casts and not stop_reason and not runtime.stopped
+                if not completed and not stop_reason and not runtime.stopped:
+                    stop_reason = "抛竿重试次数已达上限"
             finally:
+                adapter.release()
+                stopped = runtime.stopped or stop_reason == "手动停止"
                 stats_tracker.finish(
-                    status="stopped" if (runtime.stopped or stop_reason == "手动停止") else "completed",
-                    stop_reason=stop_reason or ("手动停止" if runtime.stopped else ""),
+                    status="stopped" if stopped else "completed" if completed else "failed",
+                    stop_reason=stop_reason or ("手动停止" if stopped else "" if completed else "定点钓鱼异常中断"),
                     casts=casts,
                     catches=catches,
                     gold_catches=gold_catches,
@@ -637,10 +625,9 @@ class FishingTask(BasePPTask):
                     fish=harvest_counts,
                     meta={"auto_aim": aim_enabled, "target_quality": target_quality, "gold_casts": gold_casts},
                 )
-                adapter.release()
 
             eat_note_end = f"，自动进食 {eats} 次" if eats > 0 else ""
             harvest_summary = format_harvest_summary(harvest_counts, catches, fish_rarity=stats_tracker.fish_rarity)
             harvest_note = f"；渔获统计：{harvest_summary}" if harvest_summary else ""
             runtime.log(f"定点自动钓鱼结束：共抛竿 {casts} 次，完成收竿 {catches} 次{eat_note_end}{harvest_note}。")
-            return True
+            return completed

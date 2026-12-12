@@ -228,6 +228,7 @@ class ResidentAssistTask(BasePPTask, TriggerTask):
         self._assist_fishing_tracker: FishingSessionTracker | None = None
 
         self._pickup_filter_sig: tuple[Any, ...] | None = None
+        self._last_pickup_label: str | None = None
         self._next_allowed: dict[str, float] = {}
         self._counts: dict[str, int] = {
             "dialogue": 0,
@@ -734,7 +735,7 @@ class ResidentAssistTask(BasePPTask, TriggerTask):
 
             # 5. 自动拾取（3D 交互，前台防误触）
             in_dialogue_short = dialogue_active_now or (now - self._last_dialogue_seen_at) < 0.55
-            if "自动拾取" in enabled_set and foreground and not in_dialogue_short and self._ready_by_cooldown("pickup", now):
+            if "自动拾取" in enabled_set and foreground and not in_dialogue_short:
                 if self._pickup is None:
                     self._pickup = PickupDetector()
                 if self._pickup.ready and self._sync_pickup_filter(self._pickup):
@@ -746,10 +747,22 @@ class ResidentAssistTask(BasePPTask, TriggerTask):
                             in_dialogue_short = True
                     if not in_dialogue_short:
                         p_hit = self._pickup.detect(frame, runtime=runtime)
-                        if p_hit is not None and runtime.press_key("interact", post_delay=0.04):
+                        if p_hit is None:
+                            self._last_pickup_label = None
+                        elif (
+                            self._ready_by_cooldown("pickup", now)
+                            and (p_hit.label != self._last_pickup_label or self._ready_by_cooldown("pickup_same", now))
+                            and runtime.press_key("interact", post_delay=0.04)
+                        ):
+                            # 提示消失后可连续拾取同名物品，持续同一提示则多等一个冷却周期再试。
+                            self._last_pickup_label = p_hit.label
                             self._counts["pickup"] += 1
-                            self._mark_cooldown("pickup", task_time.monotonic(), self.PICKUP_COOLDOWN)
+                            sent_at = task_time.monotonic()
+                            self._mark_cooldown("pickup", sent_at, self.PICKUP_COOLDOWN)
+                            self._mark_cooldown("pickup_same", sent_at, 2 * self.PICKUP_COOLDOWN)
                             acted_any = True
+            else:
+                self._last_pickup_label = None
 
             # 6. 自动跳跃
             if (

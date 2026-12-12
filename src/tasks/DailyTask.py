@@ -45,11 +45,13 @@ class DailyTask(BasePPTask):
         self.default_config["领完后删除已读飞件"] = False
         self.default_config["使用内置公测兑换码"] = False
         self.default_config["兑换码"] = ""
+        self.default_config["强制重试已兑换码"] = False
         self.config_description.update(
             {
                 "领完后删除已读飞件": "领取飞件箱附件后自动清理已读飞件（默认关闭）",
                 "使用内置公测兑换码": "自动尝试内置公测兑换码（已兑换记录会自动跳过）",
                 "兑换码": "自定义补充兑换码，每行一个或逗号分隔，留空跳过",
+                "强制重试已兑换码": "忽略本地已兑换记录重新提交填入的码（默认关闭，开启后每次运行都会重试）",
             }
         )
         self.config_type["兑换码"] = {"type": "text_edit"}
@@ -78,7 +80,7 @@ class DailyTask(BasePPTask):
                 use_builtin = bool(self.config.get("使用内置公测兑换码", False))
                 if not self._runtime.stopped and (use_builtin or self.redeem_codes()):
                     self.info_set("当前步骤", "兑换码")
-                    self.redeem()
+                    (done if self.redeem() else skipped).append("兑换码")
 
                 if not self._runtime.stopped and (done or use_builtin or self.redeem_codes()):
                     returned = _return_to_main_hud(self._runtime)
@@ -99,7 +101,7 @@ class DailyTask(BasePPTask):
     def claim_mail(self) -> bool:
         return run_claim_mail(
             self._get_runtime(),
-            delete_read=bool(self.config.get("领完后删除已读飞件", False)),
+            delete_read=self.config.get("领完后删除已读飞件") is True,
         )
 
     def claim_events(self) -> bool:
@@ -119,4 +121,5 @@ class DailyTask(BasePPTask):
             self._get_runtime(),
             use_builtin=bool(self.config.get("使用内置公测兑换码", False)),
             custom_codes_raw=str(self.config.get("兑换码") or ""),
+            force_retry=bool(self.config.get("强制重试已兑换码", False)),
         )
